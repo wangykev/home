@@ -1,4 +1,4 @@
-# Venus · M0–M1
+# Venus · Offline Core and Voice
 
 Core serves a read-only status page and a liveness check. Voice is an offline
 format example. Device status is a fixed mock. Neither program contacts
@@ -61,3 +61,33 @@ the first shell.
 curl -fsS http://127.0.0.1:18100/health
 curl -fsS http://127.0.0.1:18100/ | grep 'Venus Core'
 ```
+
+## M2 · Local release rehearsal
+
+Run from `venus-app/` on a Mac or Linux development machine with Python
+3.11+ and Go. The build uses the current Git commit as the Core version,
+so start with clean Core and Voice sources. Each run gets a new directory.
+
+```sh
+mkdir -p build
+out=$(mktemp -d "$PWD/build/check.XXXXXXXX")
+python3 deploy/release.py "$out/venus-arm64"
+python3 deploy/test_update.py -v
+```
+
+The Linux ARM64 directory includes the embedded Core executable, Voice
+entry point, project metadata, lockfile and a SHA-256 manifest. The builder
+checks the ELF header and verifies the file list and digests. The manifest
+digest comes from the local build. Authenticating remote releases still
+requires a trusted source and verified provenance.
+
+The rehearsal uses separate native builds in a temporary directory. It
+starts Core on loopback, switches the whole bundle from v1 to v2, tries a
+v3 with a mismatched health version, and checks v2 again after rollback.
+It also checks that modified files are rejected before launch. Voice only
+runs its offline entry point. No microphone, service manager or Pi is needed.
+
+The [CI workflow](../.github/workflows/venus.yml) runs these checks and
+the Core and Voice suites for changes to Core, Voice, deployment tooling
+or the workflow itself. It has read-only repository access. Publishing,
+unattended Pi updates and service restarts remain out of scope here.
