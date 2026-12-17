@@ -6,6 +6,7 @@ import worker from '../src/index.js';
 import { makeHouseNamespace } from './support/fake-house.js';
 import { cleanName, VISIT_WINDOW_MS, REBUZZ_WINDOW_MS, REBUZZ_MAX, REBUZZ_GAP_MS } from '../src/visit.js';
 import { sign, verify } from '../src/sign.js';
+import { nameMatches, splitNames, GUEST_MAX } from '../src/guests.js';
 
 const ORIGIN = 'https://door.example.workers.dev';
 const SLUG = 'tag-slug-0123456789';
@@ -652,3 +653,178 @@ test('the party API rejects bad requests', async () => {
   }
   assert.equal(env.HOUSE.storage.data.get('party'), undefined);
 });
+
+// --------------------------------------------------------------- guest list ---
+
+const guestsApi = (body, token = env.HA_API_TOKEN) =>
+  req('/api/guests', {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  });
+async function settle() {
+  while (ctx.pending.length) await Promise.all(ctx.pending.splice(0));
+}
+const storedGuests = () => env.HOUSE.storage.data.get('guests') || [];
+
+test('guest names match through caps, accents, punctuation and small typos', () => {
+  const yes = [
+    ['Alex', 'alex'], ['Alex', 'ALX'], ['Alex', 'Aelx'], ['Alex', 'Alex Smith'], ['Alex', 'Sam and alex'],
+    ['Alex', 'Sam, Alx & Jo'], ['Alex', 'ALEX!!!'], ['Sam', 'sam'], ['Jennifer', 'Jenifr'],
+    ['Alex Smith', 'smith alex'], ['Alex Smith', 'Alex Smth'], ['Mary Jane', 'Maryjane'], ["O'Brien", 'obrien'],
+    ['José', 'jose'],
+  ];
+  const no = [
+    ['Alex', 'Alexander'], ['Alex', 'Al'], ['Sam', 'Pam'], ['Jo', 'Joe'], ['Jennifer', 'Jenn'], ['Alex Smith', 'Alex'],
+    ['Alex', 'Andrew'], ['Sam', 'Brandon'], ['Kevin', ''], ['Chris', 'Kris'],
+  ];
+  for (const [listed, typed] of yes) assert.ok(nameMatches(listed, typed), `${listed} ~ ${typed}`);
+  for (const [listed, typed] of no) assert.ok(!nameMatches(listed, typed), `${listed} !~ ${typed}`);
+  assert.deepEqual(splitNames('Alex, Sam & Jo and Brandon with Mia'), ['Alex', 'Sam', 'Jo', 'Brandon', 'Mia']);
+  assert.deepEqual(splitNames('Andrew'), ['Andrew'], '"and" inside a name is not a separator');
+});
+
+test('a resident adds guests; a matching visitor is let in and the host is told', async () => {
+  const added = await form(`/r/${KEYS.Jace}`, { action: 'guest-add', names: 'Alex, Sam Lee', hours: '4' });
+  assert.equal(added.status, 303);
+  let page = await (await req(`/r/${KEYS.Kevin}`)).text();
+  assert.match(page, /Alex<br>/);
+  assert.match(page, /Sam Lee<br>/);
+  assert.match(page, /added by Jace/);
+
+  calls = [];
+  const res = await postVisit({ name: 'aelx' });
+  assert.equal(res.status, 200);
+  const { id } = await res.json();
+  assert.equal((await (await req(`/v/${SLUG}/status/${id}`)).json()).status, 'waiting', 'normal "Hang tight" first');
+  assert.equal(ntfyCalls().length, 0, 'nobody is asked');
+
+  await settle();
+  assert.equal(openCalls().length, 1);
+  assert.equal(openCalls()[0].body.value, 'visitortoken123:guest-list');
+  assert.equal((await (await req(`/v/${SLUG}/status/${id}`)).json()).status, 'approved');
+  const notes = ntfyCalls();
+  assert.deepEqual(notes.map((c) => c.body.topic), [TOPICS.Jace], 'only the host who added them');
+  assert.equal(notes[0].body.message, 'aelx checked in and was let in (matched "Alex"), from your guest list.');
+
+  page = await (await req(`/r/${KEYS.Kevin}`)).text();
+  assert.match(page, /arrived \d{1,2}:\d{2} [AP]M/);
+});
+
+test('a visitor not on the guest list goes through the normal flow', async () => {
+  await form(`/r/${KEYS.Kevin}`, { action: 'guest-add', names: 'Alex Smith', hours: '2' });
+  calls = [];
+  const id = await visit('Alex');
+  await settle();
+  assert.equal(openCalls().length, 0);
+  assert.equal(ntfyCalls().length, 2, 'residents at home asked as usual');
+  assert.match(ntfyCalls()[0].body.message, /^At the front door: Alex\./);
+  assert.equal((await (await req(`/v/${SLUG}/status/${id}`)).json()).status, 'waiting');
+});
+
+test('guest list entries run out, can be removed, and are renewed rather than duplicated', async () => {
+  await form(`/r/${KEYS.Kevin}`, { action: 'guest-add', names: 'Alex', hours: '2' });
+  await form(`/r/${KEYS.Jace}`, { action: 'guest-add', names: 'alex, Sam', hours: '8' });
+  assert.equal(storedGuests().length, 2);
+  const alex = storedGuests().find((g) => g.name === 'alex');
+  assert.equal(alex.by, 'Jace', 'renewed by whoever added it last');
+  assert.ok(Math.abs(alex.until - (Date.now() + 8 * 3600 * 1000)) < 5000);
+
+  const sam = storedGuests().find((g) => g.name === 'Sam');
+  assert.equal((await form(`/r/${KEYS.Kevin}`, { action: 'guest-remove', id: sam.id })).status, 303);
+  assert.deepEqual(storedGuests().map((g) => g.name), ['alex']);
+
+  // Time's up: the name no longer gets anyone in.
+  const list = storedGuests();
+  list[0].until = Date.now() - 1;
+  env.HOUSE.storage.data.set('guests', list);
+  calls = [];
+  await visit('Alex');
+  await settle();
+  assert.equal(openCalls().length, 0);
+  assert.doesNotMatch(await (await req(`/r/${KEYS.Kevin}`)).text(), /alex<br>/);
+});
+
+test('the guest list rejects empty names, bad lengths, and has a cap', async () => {
+  for (const fields of [{ names: '', hours: '4' }, { names: ' , & ', hours: '4' }, { names: 'Alex', hours: '0' }, { names: 'Alex', hours: '25' }, { names: 'Alex', hours: '1.5' }]) {
+    assert.equal((await form(`/r/${KEYS.Kevin}`, { action: 'guest-add', ...fields })).status, 400, JSON.stringify(fields));
+  }
+  assert.equal(storedGuests().length, 0);
+  const many = Array.from({ length: GUEST_MAX + 5 }, (_, i) => `Guest${String.fromCharCode(97 + (i % 26))}${i}`).join(', ');
+  await form(`/r/${KEYS.Kevin}`, { action: 'guest-add', names: many, hours: '4' });
+  assert.equal(storedGuests().length, GUEST_MAX);
+});
+
+test('party mode takes over from the guest list', async () => {
+  await form(`/r/${KEYS.Jace}`, { action: 'guest-add', names: 'Alex', hours: '4' });
+  await form(`/r/${KEYS.Kevin}`, { action: 'on', hours: '4' });
+  await settle();
+  calls = [];
+  await visit('Alex');
+  await settle();
+  assert.equal(openCalls()[0].body.value, 'visitortoken123:party-guest');
+  assert.match(ntfyCalls()[0].body.message, /\(party mode\)/);
+});
+
+test('if the door cannot be reached for a listed guest, residents are asked instead', async () => {
+  await form(`/r/${KEYS.Kevin}`, { action: 'guest-add', names: 'Alex', hours: '4' });
+  aioOpenStatus = 500;
+  calls = [];
+  const id = await visit('Alex');
+  await settle();
+  assert.equal(ntfyCalls().length, 2);
+  assert.match(ntfyCalls()[0].body.message, /^At the front door: Alex\./);
+  assert.equal((await (await req(`/v/${SLUG}/status/${id}`)).json()).status, 'waiting');
+  assert.equal(storedGuests()[0].arrivedAt, undefined);
+});
+
+test('the guest list API is invisible without the Home Assistant token', async () => {
+  for (const token of [null, 'wrong']) {
+    assert.equal((await guestsApi(undefined, token)).status, 404);
+    assert.equal((await guestsApi({ action: 'add', names: 'Alex', hours: 4 }, token)).status, 404);
+  }
+  assert.equal(storedGuests().length, 0);
+});
+
+test('Home Assistant can add, list, remove and clear guests', async () => {
+  assert.deepEqual(await (await guestsApi()).json(), { count: 0, names: '', guests: [] });
+
+  const add = await (await guestsApi({ action: 'add', names: 'Alex and Sam', hours: 6, by: 'Derek' })).json();
+  assert.deepEqual(add.added, ['Alex', 'Sam']);
+  assert.equal(add.count, 2);
+  assert.equal(add.names, 'Alex, Sam');
+  assert.equal(add.guests[0].by, 'Derek');
+  assert.ok(Math.abs(add.guests[0].until - (Date.now() + 6 * 3600 * 1000)) < 5000);
+  assert.match(add.guests[0].until_local, /^\d{1,2}:\d{2} [AP]M$/);
+
+  // Derek has no control-page key but still hears about his guest.
+  calls = [];
+  await visit('sam');
+  await settle();
+  assert.deepEqual(ntfyCalls().map((c) => c.body.topic), [TOPICS.Derek]);
+  assert.equal(ntfyCalls()[0].body.message, 'sam checked in and was let in, from your guest list.');
+  assert.ok((await (await guestsApi()).json()).guests.find((g) => g.name === 'Sam').arrived_iso);
+
+  const removed = await (await guestsApi({ action: 'remove', name: 'alx' })).json();
+  assert.deepEqual(removed.removed, ['Alex']);
+  assert.equal(removed.names, 'Sam');
+  assert.deepEqual((await (await guestsApi({ action: 'clear' })).json()).count, 0);
+});
+
+test('guests added without a known person are announced to whoever is home', async () => {
+  await guestsApi({ action: 'add', names: 'Alex', hours: 2, by: '' });
+  calls = [];
+  await visit('Alex');
+  await settle();
+  assert.deepEqual(ntfyCalls().map((c) => c.body.topic).sort(), [TOPICS.Jace, TOPICS.Kevin].sort());
+  assert.equal(ntfyCalls()[0].body.message, 'Alex checked in and was let in, from the guest list.');
+  assert.doesNotMatch(await (await req(`/r/${KEYS.Kevin}`)).text(), /added by/);
+});
+
+test('the guest list API rejects bad requests', async () => {
+  for (const body of ['not json', {}, { action: 'add', names: 'Alex' }, { action: 'add', hours: 4 }, { action: 'add', names: 'Alex', hours: 48 }, { action: 'remove' }, { action: 'nope' }]) {
+    assert.equal((await guestsApi(body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal(storedGuests().length, 0);
+});
+

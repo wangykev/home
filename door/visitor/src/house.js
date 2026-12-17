@@ -1,4 +1,5 @@
-// All of the site's state, in one Durable Object: visits and party mode.
+// All of the site's state, in one Durable Object: visits, party mode and
+// the guest list.
 //
 // Why not KV: KV caches reads for up to a minute per Cloudflare location, so
 // a visitor's phone could keep seeing "waiting" long after a resident let
@@ -13,6 +14,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { PARTY_HOURS } from './party.js';
 import { REBUZZ_GAP_MS, rebuzzLeftMs } from './visit.js';
+import { GUEST_MAX, nameKey, nameMatches, validGuestHours } from './guests.js';
+import { randomId } from './sign.js';
 
 const VISIT_TTL_MS = 60 * 60 * 1000; // kept for an hour, then purged
 const OPENING_STALE_MS = 15 * 1000; // a claim older than this was abandoned
@@ -157,5 +160,60 @@ export class House extends DurableObject {
 
   async endParty() {
     await this.ctx.storage.delete('party');
+  }
+
+  // --------------------------------------------------------- guest list ---
+
+  // Everyone still on the list, oldest first.
+  async getGuests(now = Date.now()) {
+    const list = (await this.ctx.storage.get('guests')) || [];
+    return list.filter((g) => g.until > now);
+  }
+
+  // Adds names for `hours` from now. A name already on the list gets the new
+  // time instead of a second entry. Returns the entries added or renewed.
+  async addGuests(names, by, hours, now = Date.now()) {
+    if (!validGuestHours(hours)) throw new Error(`unsupported guest list length: ${hours}`);
+    const list = await this.getGuests(now);
+    const until = now + hours * 3600 * 1000;
+    const added = [];
+    for (const name of names) {
+      const key = nameKey(name);
+      if (!key) continue;
+      let entry = list.find((g) => nameKey(g.name) === key);
+      if (entry) Object.assign(entry, { name, by, until });
+      else if (list.length < GUEST_MAX) list.push((entry = { id: randomId().slice(0, 12), name, by, addedAt: now, until }));
+      else break;
+      added.push(entry);
+    }
+    await this.ctx.storage.put('guests', list);
+    return added;
+  }
+
+  // Removes by id, or every entry a name matches either way round ("Alex"
+  // removes "Alex Smith" too). Returns what was removed.
+  async removeGuests({ id, name }, now = Date.now()) {
+    const list = await this.getGuests(now);
+    const gone = list.filter((g) => (id ? g.id === id : name ? nameMatches(g.name, name) || nameMatches(name, g.name) : false));
+    await this.ctx.storage.put('guests', list.filter((g) => !gone.includes(g)));
+    return gone;
+  }
+
+  async clearGuests() {
+    await this.ctx.storage.delete('guests');
+  }
+
+  // The entry a visitor's typed name matches, or null.
+  async matchGuest(typed, now = Date.now()) {
+    return (await this.getGuests(now)).find((g) => nameMatches(g.name, typed)) || null;
+  }
+
+  // Shown on the control page: when they last got in.
+  async guestArrived(id, now = Date.now()) {
+    const list = await this.getGuests(now);
+    const entry = list.find((g) => g.id === id);
+    if (!entry) return;
+    entry.arrivedAt = now;
+    await this.ctx.storage.put('guests', list);
   }
 }

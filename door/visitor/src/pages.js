@@ -17,6 +17,7 @@ const STYLE = `
   main { width:100%; max-width:420px; background:var(--card); border-radius:20px; padding:32px 28px;
          box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 32px rgba(0,0,0,.08); }
   h1 { font-size:28px; line-height:1.2; margin:0 0 8px; }
+  h2 { font-size:22px; line-height:1.25; margin:0 0 8px; }
   p { margin:0 0 20px; color:var(--muted); }
   label { display:block; font-weight:600; margin-bottom:8px; }
   input { width:100%; font:inherit; font-size:20px; padding:14px 16px; border-radius:12px;
@@ -32,6 +33,11 @@ const STYLE = `
   .badge.off { background:color-mix(in srgb, var(--fg) 8%, transparent); color:var(--muted); }
   .small { font-size:15px; } .small a { color:var(--accent); word-break:break-all; }
   hr { border:0; border-top:1px solid color-mix(in srgb, var(--fg) 12%, transparent); margin:28px 0 20px; }
+  .guests { list-style:none; margin:0 0 8px; padding:0; }
+  .guests li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 0;
+               border-bottom:1px solid color-mix(in srgb, var(--fg) 10%, transparent); }
+  .guests li span { min-width:0; overflow-wrap:anywhere; } .guests .small { color:var(--muted); }
+  button.x { width:auto; margin:0; padding:8px 14px; font-size:16px; flex:none; }
   .err { color:var(--err); margin:12px 0 0; min-height:1.45em; }
   .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
   .dots { display:flex; gap:8px; margin-top:4px; }
@@ -241,7 +247,7 @@ export function failedPage() {
 
 // Each resident's own page, at /r/<their key>. Bookmark it or add it to the
 // home screen.
-export function controlPage({ name, party, hours, guestUrl }) {
+export function controlPage({ name, party, hours, guests = [], guestHours = [], guestUrl }) {
   const status = party
     ? `<span class="badge">On until ${escapeHtml(party.until)}</span>
 <p>${party.by ? `Turned on by ${escapeHtml(party.by)}. ` : ''}Guests who check in at the door tag are let in automatically a few seconds later, as if someone tapped the notification. It switches itself off at ${escapeHtml(party.until)}.</p>`
@@ -249,7 +255,7 @@ export function controlPage({ name, party, hours, guestUrl }) {
 <p>Visitors who scan the door tag send a notification, and someone home has to let them in.</p>`;
   const verb = party ? 'Change to' : 'Turn on for';
   return layout(
-    'Party mode',
+    'Door',
     `
 <h1>Party mode</h1>
 ${status}
@@ -262,9 +268,34 @@ ${status}
 </form>
 ${party ? '<form method="post"><input type="hidden" name="action" value="off"><button class="secondary">Turn off now</button></form>' : ''}
 <hr>
+${guestList(guests, guestHours)}
+<hr>
 <p class="small">Guest link, for invites or a QR code:<br><a href="${escapeHtml(guestUrl)}">${escapeHtml(guestUrl)}</a></p>
 <p class="small">Signed in as ${escapeHtml(name)}. Everyone else gets a notification when party mode changes.</p>`,
   );
+}
+
+function guestList(guests, guestHours) {
+  const rows = guests
+    .map((g) => {
+      const notes = [`until ${g.until}`, g.by && `added by ${g.by}`, g.arrived && `arrived ${g.arrived}`].filter(Boolean);
+      return `<li><span>${escapeHtml(g.name)}<br><span class="small">${escapeHtml(notes.join(' · '))}</span></span>
+  <form method="post"><input type="hidden" name="action" value="guest-remove"><input type="hidden" name="id" value="${escapeHtml(g.id)}"><button class="secondary x">Remove</button></form></li>`;
+    })
+    .join('\n');
+  return `<h2>Guest list</h2>
+<p>Expecting someone? Add their name and they're let in automatically when they check in at the door tag, even with different caps or a small typo. Whoever added them gets a notification when they arrive.</p>
+${rows ? `<ul class="guests">\n${rows}\n</ul>` : ''}
+<form method="post">
+  <input type="hidden" name="action" value="guest-add">
+  <label for="names">Names</label>
+  <input id="names" name="names" maxlength="200" autocomplete="off" required>
+  <label style="margin-top:16px">Let them in for the next</label>
+  <div class="row">
+    ${guestHours.map((h) => `<button name="hours" value="${h}">${h}h</button>`).join('')}
+  </div>
+</form>
+<p class="small">Separate names with commas. Short names (3 letters or fewer) have to be typed exactly, and if you list a full name, they need to type the full name.</p>`;
 }
 
 // What an old visitor page turns into, and what an expired page address shows.

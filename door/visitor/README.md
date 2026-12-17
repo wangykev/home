@@ -26,6 +26,7 @@ For parties, any resident can have the door let guests in automatically.
   the host buzzed them in.
 - **Each resident has a control page** at `/r/<their key>`. Bookmark it or add
   it to the home screen. It turns party mode on for **2, 4 or 8 hours** or off,
+  manages the guest list (below),
   and shows the guest link to put in an invite.
 - **It always switches itself off** at the end time, so a forgotten party
   mode can't leave the building door open to anyone with the link for days.
@@ -39,18 +40,60 @@ For parties, any resident can have the door let guests in automatically.
 While it's on, anyone with the guest link can open the lobby door. That's the
 point, but it's also why it has an end time.
 
+## Guest list
+
+For when you're expecting particular people, without opening the door to
+everyone.
+
+- **Add names for a set time** from your control page (2, 4, 8 or 24 hours)
+  or from Home Assistant (any 1–24 hours). Several at once: "Alex, Sam Lee".
+- **A visitor who checks in under a listed name is let in automatically**,
+  with the same 1–5 second pause and the same pages as party mode. Anyone
+  else gets the normal flow, so a name that doesn't match just means a
+  notification as usual.
+- **Matching forgives caps, accents, spacing, punctuation and small typos**:
+  names of 3 letters or fewer must be exact, 4–6 letters allow one mistake
+  ("Alex" ~ "Alx", "Aelx"), 7 or more allow two. Every listed word has to be
+  there: list "Alex" and "Alex Smith" or "Alex and Sam" gets in, but list
+  "Alex Smith" and a plain "Alex" doesn't. The rules and examples are in
+  `src/guests.js`.
+- **Whoever added the name is told when they arrive** ("aelx checked in and
+  was let in (matched "Alex"), from your guest list"). If nobody in
+  particular added it, everyone home is told.
+- Names stay on the list until their time runs out, so someone who steps
+  out can get back in. The control page shows when each one last arrived, and
+  any resident can remove a name.
+- Party mode, when it's on, takes over: everyone is let in.
+
+A name on the list is only as private as the name itself: someone who knows
+that Alex is expected, and is at the tag, could check in as Alex. That's why
+entries run out, why the host hears about every arrival, and why the rate
+limits on names apply.
+
 ### From Home Assistant
 
 `homeassistant/packages/door.yaml` adds a **Party mode** switch and a 2/4/8
-hour picker to Home Assistant. Behind it is a small API on this site,
-`/api/party`, that only answers requests carrying the `HA_API_TOKEN` secret.
-To anyone else it's a 404 like every other unknown path. The switch, the
-residents' own party-mode links and the notifications all control and report
-the same party mode.
+hour picker, plus a **guest list**: a sensor that says who's on it, a names
+box and hour picker, and scripts to add, remove and clear names. The scripts
+take names and hours directly too, so the assistant can be asked to "let Alex
+in tonight". Behind them is a small API on this site, `/api/party` and
+`/api/guests`, that only answers requests carrying the `HA_API_TOKEN` secret.
+To anyone else it's a 404 like every other unknown path. Home Assistant, the
+residents' own control pages and the notifications all control and report the
+same state.
+
+```sh
+# what the scripts send (Authorization: Bearer <HA_API_TOKEN>)
+POST /api/guests  {"action":"add","names":"Alex, Sam","hours":4,"by":"Kevin"}
+POST /api/guests  {"action":"remove","name":"alex"}
+POST /api/guests  {"action":"clear"}
+GET  /api/guests  -> {"count":2,"names":"Alex, Sam","guests":[...]}
+```
 
 ## Security model
 
-- **Outside party mode, the visitor side can only send a notification.**
+- **Outside party mode and the guest list, the visitor side can only send a
+  notification.**
   Every resident tap that reaches the door shows "Buzzing now". Taps that
   land together buzz once, and a tap after the first buzz is over buzzes
   again, for a guest who missed it.

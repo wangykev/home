@@ -9,22 +9,27 @@
 //   POST /v/<TAG_SLUG>/rebuzz/<id>     let-in visitor missed the buzz -> buzz again (2 min)
 //   GET  /a/<signed token>             resident taps the notification -> confirm page
 //   POST /a/<signed token>             resident confirms -> door buzzes
-//   GET  /r/<resident key>             resident's control page: party mode
-//   POST /r/<resident key>             turn party mode on (2/4/8 h) or off
+//   GET  /r/<resident key>             resident's control page: party mode, guest list
+//   POST /r/<resident key>             party mode on (2/4/8 h) or off; add or remove guests
 //   GET  /api/party                    Home Assistant: is party mode on, until when
 //   POST /api/party                    Home Assistant: {"action":"on","hours":4} / {"action":"off"}
-//                                      (both need "Authorization: Bearer <HA_API_TOKEN>")
+//   GET  /api/guests                   Home Assistant: who's on the guest list
+//   POST /api/guests                   Home Assistant: {"action":"add","names":"Alex, Sam","hours":4}
+//                                      / {"action":"remove","name":"Alex"} / {"action":"clear"}
+//                                      (all need "Authorization: Bearer <HA_API_TOKEN>")
 //
 // Normally the visitor side can only send a notification: opening the door
 // takes a resident's tap on a signed, expiring link, and a GET never opens it
 // (link previews and prefetchers make GETs on their own).
 //
-// The one exception is party mode, which a resident turns on deliberately and
-// which always switches itself off. While it's on, the door opens by itself a
-// few seconds after a guest checks in. The guest sees exactly the same pages
-// as any visitor, so it feels like the host buzzed them in.
+// The exceptions are party mode and the guest list, which a resident sets up
+// deliberately and which always run out. In party mode the door opens by
+// itself a few seconds after any guest checks in; with the guest list, only
+// for the names on it (guests.js). Either way the guest sees exactly the same
+// pages as any visitor, so it feels like the host buzzed them in.
 //
-// State (visits, party mode) lives in the House Durable Object, house.js.
+// State (visits, party mode, guest list) lives in the House Durable Object,
+// house.js.
 
 import { sign, verify, randomId, safeEqual } from './sign.js';
 import { openDoor, whoIsHome } from './door.js';
@@ -32,6 +37,7 @@ import { notify, parseResidents, pickRecipients } from './notify.js';
 import * as pages from './pages.js';
 import { VISIT_WINDOW_MS, PAGE_MS, cleanName, rebuzzLeftMs } from './visit.js';
 import { PARTY_HOURS, clock, partyDelayMs } from './party.js';
+import { GUEST_HOURS, GUEST_MAX_HOURS, nameKey, splitNames, validGuestHours } from './guests.js';
 
 // The Durable Object class has to be exported from the main module.
 export { House } from './house.js';
@@ -103,21 +109,26 @@ async function route(request, env, ctx) {
     if (method === 'POST') return approve(env, ctx, parts[1]);
   }
 
-  if (parts[0] === 'api' && parts[1] === 'party' && parts.length === 2) {
+  if (parts[0] === 'api' && ['party', 'guests'].includes(parts[1]) && parts.length === 2) {
     // Unknown unless Home Assistant has been given a token, and to anyone
     // without it: the same 404 as any other path.
     if (!env.HA_API_TOKEN || !safeEqual(request.headers.get('Authorization'), `Bearer ${env.HA_API_TOKEN}`)) {
       return html(pages.notFoundPage(), 404);
     }
-    if (method === 'GET') return json(partyJson(await house(env).getParty()));
-    if (method === 'POST') return partyApi(request, env, ctx);
+    if (parts[1] === 'party') {
+      if (method === 'GET') return json(partyJson(await house(env).getParty()));
+      if (method === 'POST') return partyApi(request, env, ctx);
+    } else {
+      if (method === 'GET') return json(guestsJson(await house(env).getGuests(), env));
+      if (method === 'POST') return guestsApi(request, env);
+    }
   }
 
   if (parts[0] === 'r' && parts.length === 2) {
     const resident = parseResidents(env.RESIDENTS).find((r) => r.key && safeEqual(parts[1], r.key));
     if (resident) {
       if (method === 'GET') return controlPage(env, url, resident);
-      if (method === 'POST') return setPartyMode(request, env, ctx, url, resident);
+      if (method === 'POST') return controlAction(request, env, ctx, url, resident);
     }
   }
 
@@ -161,12 +172,13 @@ async function createVisit(request, env, ctx, url) {
   const id = randomId();
   const h = house(env);
   const party = await h.getParty(now);
+  const guest = !party && (await h.matchGuest(name, now));
 
   // Stored before anyone is notified, so a resident who taps instantly finds it.
   await h.createVisit(id, { name, createdAt: now, status: 'waiting', notified: [] });
 
-  if (party) {
-    ctx.waitUntil(admitPartyGuest(env, url, id, name, residents, now));
+  if (party || guest) {
+    ctx.waitUntil(admitAutomatically(env, url, id, name, residents, now, guest));
     return json({ id });
   }
 
@@ -204,24 +216,44 @@ async function askResidents(env, url, id, name, residents, now) {
   return results.some((r) => r.status === 'fulfilled');
 }
 
-// Party mode, after the guest's page has already said "Hang tight": wait a
-// human-feeling moment, then open the door, which flips their page to "Come
-// on in". If the door can't be reached, ask the residents after all.
-async function admitPartyGuest(env, url, id, name, residents, now) {
+// Party mode, or a name on the guest list (`guest` is its entry), after the
+// guest's page has already said "Hang tight": wait a human-feeling moment,
+// then open the door, which flips their page to "Walk up the stairs". If the
+// door can't be reached, ask the residents after all.
+async function admitAutomatically(env, url, id, name, residents, now, guest) {
   await new Promise((r) => setTimeout(r, partyDelayMs(env)));
   const h = house(env);
   const res = await h.claim(id);
   if (res.result !== 'ok') return; // a resident got there first
 
   try {
-    await openDoor(env, 'party-guest');
+    await openDoor(env, guest ? 'guest-list' : 'party-guest');
   } catch (err) {
     console.error(err);
     await h.releaseClaim(id);
     await askResidents(env, url, id, name, residents, now);
     return;
   }
-  await h.finishOpen(id, 'party mode');
+  await h.finishOpen(id, guest ? (guest.by ? `guest list (${guest.by})` : 'guest list') : 'party mode');
+
+  if (guest) {
+    await h.guestArrived(guest.id);
+    // Whoever put them on the list wants to know they're in; if that was
+    // nobody in particular, whoever's home.
+    const host = residents.find((r) => r.name.toLowerCase() === guest.by?.toLowerCase());
+    const told = host ? [host] : pickRecipients(residents, await whoIsHome(env, now)).recipients;
+    const matched = nameKey(guest.name) === nameKey(name) ? '' : ` (matched "${guest.name}")`;
+    await Promise.allSettled(
+      told.map((r) =>
+        notify(env, r.ntfy_topic, {
+          title: 'Guest arrived',
+          message: `${name} checked in and was let in${matched}, from ${host ? 'your' : 'the'} guest list.`,
+          tags: ['wave'],
+        }),
+      ),
+    );
+    return;
+  }
 
   // A quiet record of who arrived, for whoever's home.
   const { recipients } = pickRecipients(residents, await whoIsHome(env, now));
@@ -335,21 +367,38 @@ async function approve(env, ctx, token) {
 }
 
 async function controlPage(env, url, resident) {
-  const party = await house(env).getParty();
+  const h = house(env);
+  const [party, guests] = await Promise.all([h.getParty(), h.getGuests()]);
   return html(
     pages.controlPage({
       name: resident.name,
       party: party && { by: party.by, until: clock(party.until, env) },
       hours: PARTY_HOURS,
+      guests: guests.map((g) => ({
+        id: g.id,
+        name: g.name,
+        by: g.by,
+        until: clock(g.until, env),
+        arrived: g.arrivedAt ? clock(g.arrivedAt, env) : null,
+      })),
+      guestHours: GUEST_HOURS,
       guestUrl: `${url.origin}/v/${env.TAG_SLUG}`,
     }),
   );
 }
 
-async function setPartyMode(request, env, ctx, url, resident) {
+async function controlAction(request, env, ctx, url, resident) {
   const form = await request.formData();
-  const result = await changeParty(env, ctx, resident.name, form.get('action'), Number(form.get('hours')));
-  if (!result) return html(pages.errorPage(), 400);
+  const action = form.get('action');
+  let ok;
+  if (action === 'guest-add') {
+    ok = await changeGuests(env, resident.name, { action: 'add', names: form.get('names'), hours: Number(form.get('hours')) });
+  } else if (action === 'guest-remove') {
+    ok = await changeGuests(env, resident.name, { action: 'remove', id: form.get('id') });
+  } else {
+    ok = await changeParty(env, ctx, resident.name, action, Number(form.get('hours')));
+  }
+  if (!ok) return html(pages.errorPage(), 400);
   // Post/redirect/get, so a refresh doesn't resubmit the form.
   return new Response(null, { status: 303, headers: { Location: url.pathname, ...securityHeaders('') } });
 }
@@ -397,6 +446,72 @@ async function changeParty(env, ctx, by, action, hours) {
     ),
   );
   return { party };
+}
+
+// Home Assistant (or its assistant): "Alex and Sam are coming over tonight".
+async function guestsApi(request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'Bad request.' }, 400);
+  }
+  const by = cleanName(body?.by).slice(0, 40) || null;
+  const result = await changeGuests(env, by, {
+    action: body?.action,
+    names: body?.names ?? body?.name,
+    name: body?.name ?? (typeof body?.names === 'string' ? body.names : undefined),
+    id: body?.id,
+    hours: Number(body?.hours),
+  });
+  if (!result) {
+    return json(
+      {
+        error: `action must be "add" (with names and hours 1-${GUEST_MAX_HOURS}), "remove" (with name or id) or "clear"`,
+      },
+      400,
+    );
+  }
+  return json({ ...guestsJson(await house(env).getGuests(), env), ...result });
+}
+
+// Adds, removes or clears guest list entries. Returns null for a bad request,
+// otherwise what changed.
+async function changeGuests(env, by, { action, names, name, id, hours }) {
+  const h = house(env);
+  if (action === 'add') {
+    const list = splitNames(names);
+    if (!list.length || !validGuestHours(hours)) return null;
+    const added = await h.addGuests(list, by, hours);
+    return { added: added.map((g) => g.name) };
+  }
+  if (action === 'remove') {
+    const target = typeof id === 'string' && id ? { id } : typeof name === 'string' && name.trim() ? { name } : null;
+    if (!target) return null;
+    const removed = await h.removeGuests(target);
+    return { removed: removed.map((g) => g.name) };
+  }
+  if (action === 'clear') {
+    await h.clearGuests();
+    return { cleared: true };
+  }
+  return null;
+}
+
+function guestsJson(guests, env) {
+  return {
+    count: guests.length,
+    names: guests.map((g) => g.name).join(', '),
+    guests: guests.map((g) => ({
+      id: g.id,
+      name: g.name,
+      by: g.by,
+      until: g.until,
+      until_iso: new Date(g.until).toISOString(),
+      until_local: clock(g.until, env),
+      arrived_iso: g.arrivedAt ? new Date(g.arrivedAt).toISOString() : null,
+    })),
+  };
 }
 
 function partyJson(party) {

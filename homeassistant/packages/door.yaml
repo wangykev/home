@@ -1,12 +1,17 @@
-# Lobby door: party mode, controlled from Home Assistant.
+# Lobby door: party mode and the guest list, controlled from Home Assistant.
 #
-# Party mode lives on the visitor site (door/visitor/ in this repo). While
-# it's on, guests who check in at the door tag are let in automatically. This
-# package mirrors it as a switch, so anyone in the Home Assistant app can flip
-# it, plus a picker for how long it lasts.
+# Both live on the visitor site (door/visitor/ in this repo):
+#   - party mode: while it's on, every guest who checks in at the door tag is
+#     let in automatically.
+#   - guest list: names someone is expecting. For a few hours, a visitor who
+#     checks in under one of them (any caps, a small typo) is let in
+#     automatically, and whoever added them is told they arrived.
+# This package mirrors both, so anyone in the Home Assistant app -- or the
+# assistant, through the scripts -- can use them.
 #
-# Needs two entries in secrets.yaml (see secrets.example.yaml):
+# Needs three entries in secrets.yaml (see secrets.example.yaml):
 #   door_party_url   https://door.daa4crib.workers.dev/api/party
+#   door_guests_url  https://door.daa4crib.workers.dev/api/guests
 #   door_api_auth    "Bearer <HA_API_TOKEN>" -- the token is in
 #                    door/visitor/.secrets.local.json on Kevin's machine
 #
@@ -15,6 +20,14 @@
 #   input_select.party_mode_hours   2 / 4 / 8 hours
 #   binary_sensor.door_party_mode   what the site says (refreshed every minute)
 #   sensor.door_party_mode_until    when it switches itself off
+#   sensor.door_guest_list          how many names are on the list; the
+#                                   `names` and `guests` attributes say who
+#   input_text.door_guest_names     type names here ("Alex, Sam") ...
+#   input_select.door_guest_hours   ... pick how long (2 / 4 / 8 / 24 hours) ...
+#   script.door_add_guests          ... and run this. Also takes `names` and
+#                                   `hours` directly, for the assistant.
+#   script.door_remove_guest        takes `name`; small typos still match
+#   script.door_clear_guests        empties the list
 
 input_select:
   party_mode_hours:
@@ -22,6 +35,17 @@ input_select:
     options: ["2", "4", "8"]
     initial: "4"
     icon: mdi:timer-outline
+  door_guest_hours:
+    name: Guest list length (hours)
+    options: ["2", "4", "8", "24"]
+    initial: "4"
+    icon: mdi:timer-outline
+
+input_text:
+  door_guest_names:
+    name: Guest names
+    max: 200
+    icon: mdi:account-multiple-plus
 
 # Reads the site's state. Also picks up changes made from the residents'
 # own party-mode links, within a minute.
@@ -40,6 +64,19 @@ rest:
         unique_id: door_party_mode_until
         device_class: timestamp
         value_template: "{{ value_json.until_iso if value_json.on else none }}"
+  - resource: !secret door_guests_url
+    headers:
+      Authorization: !secret door_api_auth
+    scan_interval: 60
+    sensor:
+      - name: Door guest list
+        unique_id: door_guest_list
+        icon: mdi:clipboard-account
+        unit_of_measurement: guests
+        value_template: "{{ value_json.count }}"
+        json_attributes:
+          - names
+          - guests
 
 rest_command:
   door_party_on:
@@ -58,6 +95,96 @@ rest_command:
       Authorization: !secret door_api_auth
     content_type: application/json
     payload: '{"action": "off", "by": {{ by | default("") | tojson }}}'
+  # One command for the guest list: action is add, remove or clear.
+  door_guests:
+    url: !secret door_guests_url
+    method: POST
+    headers:
+      Authorization: !secret door_api_auth
+    content_type: application/json
+    payload: >-
+      {"action": {{ action | tojson }}, "names": {{ names | default("") | tojson }},
+       "hours": {{ hours | default(0) | int }}, "by": {{ by | default("") | tojson }}}
+
+script:
+  door_add_guests:
+    alias: Add to the door guest list
+    description: >-
+      Let these people in automatically when they check in at the lobby door
+      tag, for the next few hours. Small typos and caps in what they type still match.
+    icon: mdi:account-multiple-plus
+    fields:
+      names:
+        description: Names, separated by commas. Leave out to use the Guest names box.
+        example: Alex, Sam
+        selector:
+          text:
+      hours:
+        description: How long, 1 to 24 hours. Leave out to use the guest list length picker.
+        example: 4
+        selector:
+          number:
+            min: 1
+            max: 24
+    sequence:
+      - &who
+        # The name of the person whose Home Assistant login did this: the user
+        # id from the context, matched to a person. Blank for automations,
+        # which have no user, and then nobody is named.
+        variables:
+          who: >-
+            {% set uid = context.user_id if context is defined and context.user_id else none %}
+            {{ (states.person | selectattr('attributes.user_id', 'eq', uid)
+                | map(attribute='attributes.friendly_name') | first | default('')) if uid else '' }}
+      - variables:
+          guest_names: "{{ names if names is defined and names else states('input_text.door_guest_names') }}"
+          guest_hours: "{{ hours if hours is defined and hours else states('input_select.door_guest_hours') }}"
+      - condition: template
+        value_template: "{{ guest_names | trim not in ['', 'unknown', 'unavailable'] }}"
+      - action: rest_command.door_guests
+        data:
+          action: add
+          names: "{{ guest_names }}"
+          hours: "{{ guest_hours | int(4) }}"
+          by: "{{ who }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.door_guest_names
+        data:
+          value: ""
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.door_guest_list
+
+  door_remove_guest:
+    alias: Remove from the door guest list
+    icon: mdi:account-remove
+    fields:
+      name:
+        description: The name to take off the list.
+        example: Alex
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: rest_command.door_guests
+        data:
+          action: remove
+          names: "{{ name }}"
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.door_guest_list
+
+  door_clear_guests:
+    alias: Clear the door guest list
+    icon: mdi:playlist-remove
+    sequence:
+      - action: rest_command.door_guests
+        data:
+          action: clear
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.door_guest_list
 
 template:
   - switch:
@@ -66,14 +193,7 @@ template:
         icon: mdi:party-popper
         state: "{{ is_state('binary_sensor.door_party_mode', 'on') }}"
         turn_on:
-          # The name of the person whose Home Assistant login flipped the
-          # switch: the user id from this action's context, matched to a
-          # person. Blank for automations, which have no user.
-          - variables:
-              who: >-
-                {% set uid = context.user_id if context is defined and context.user_id else none %}
-                {{ (states.person | selectattr('attributes.user_id', 'eq', uid)
-                    | map(attribute='attributes.friendly_name') | first | default('')) if uid else '' }}
+          - *who # who flipped the switch (see door_add_guests)
           - action: rest_command.door_party_on
             data:
               hours: "{{ states('input_select.party_mode_hours') | int(4) }}"
@@ -82,14 +202,7 @@ template:
             target:
               entity_id: binary_sensor.door_party_mode
         turn_off:
-          # The name of the person whose Home Assistant login flipped the
-          # switch: the user id from this action's context, matched to a
-          # person. Blank for automations, which have no user.
-          - variables:
-              who: >-
-                {% set uid = context.user_id if context is defined and context.user_id else none %}
-                {{ (states.person | selectattr('attributes.user_id', 'eq', uid)
-                    | map(attribute='attributes.friendly_name') | first | default('')) if uid else '' }}
+          - *who # who flipped the switch (see door_add_guests)
           - action: rest_command.door_party_off
             data:
               by: "{{ who }}"
