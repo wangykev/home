@@ -196,7 +196,7 @@ constexpr char AIO_FEED[]     = "door";
 //
 // Delete someone's line and reflash over OTA to revoke exactly that person,
 // leaving everyone else's shortcut working. Opens are logged per person, so
-// the web log shows [door] OPEN (remote/Derek) rather than just "remote".
+// the web log shows [door] OPEN (remote/Alex) rather than just "remote".
 //
 // Tokens must not contain a colon -- see the payload note in remote.h.
 struct RemoteUser {
