@@ -5,6 +5,8 @@ format example. Device status is a fixed mock. Neither program contacts
 hardware, providers or home services. The [Voice protocol](docs/voice-v1.md)
 is a proposal only.
 
+For permanent setup, follow the [Core-only Pi installation and manual update guide](docs/core-install.md).
+
 ## Mac
 
 Start in `venus-app/` with Go 1.22+, Python 3.11+ and uv. The first Voice
@@ -65,7 +67,7 @@ curl -fsS http://127.0.0.1:18100/ | grep 'Venus Core'
 ## M2 · Local release rehearsal
 
 Run from `venus-app/` on a Mac or Linux development machine with Python
-3.11+ and Go. The build uses the current Git commit as the Core version,
+3.11+, uv and Go. The build uses the current Git commit as the Core version,
 so start with clean Core and Voice sources. Each run gets a new directory.
 
 ```sh
@@ -84,8 +86,9 @@ requires a trusted source and verified provenance.
 The rehearsal uses separate native builds in a temporary directory. It
 starts Core on loopback, switches the whole bundle from v1 to v2, tries a
 v3 with a mismatched health version, and checks v2 again after rollback.
-It also checks that modified files are rejected before launch. Voice only
-runs its offline entry point. No microphone, service manager or Pi is needed.
+It also checks that modified files are rejected before launch. The Voice
+probe checks its Python environment and compiles the entry point without
+executing it. No microphone, service manager or Pi is needed.
 
 To test packaging locally, add `--version venus-v0.1.0` to the builder
 command above with a fresh output directory. This writes the archive next
@@ -153,3 +156,62 @@ If verification fails, stop before installing. A checksum alone cannot
 establish who built a release. For details, see the
 [verification flags](https://cli.github.com/manual/gh_attestation_verify)
 and [GitHub attestation requirements](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations).
+
+## One-shot Pi updater rehearsal
+
+The [updater](deploy/updater.py) is a development tool. It does not register
+a timer, restart services, listen on a LAN address or replace itself. Run
+the [test helper](deploy/test-pi.sh) from the Mac with the checkout's
+`venus-app/` as your working directory. Supply the SSH alias, mount path
+and filesystem label for your machine. For example, with placeholder values
+
+```sh
+bash deploy/test-pi.sh my-pi /mnt/data TestStore
+```
+
+Use an unprivileged account on a Linux ARM64 Pi with Python 3.11+, uv,
+curl, tar, findmnt and outbound HTTPS. The helper checks the mounted ext4
+volume and requires its existing writable `venus-dev/` directory. It copies
+only the updater over SSH. It downloads a checksum-pinned GitHub CLI into
+a new private `rehearsal.XXXXXXXX` folder there. No GitHub login is needed.
+Use local configuration for paths and SSH aliases.
+
+1. **First apply** selects the highest stable numeric `venus-vX.Y.Z` release.
+   It checks SHA-256 and GitHub provenance against the expected repository,
+   workflow, main ref and commit before unpacking. Only known ordinary
+   files are accepted. The manifest, file hashes and ARM64 header must match.
+2. **Activation** prepares a locked, offline Voice environment at the final
+   path. It switches the test root's `current` symlink atomically. A temporary
+   loopback Core must report the expected version and health. The probe
+   terminates that process on exit. Voice does not run a capture loop.
+3. **Repeated apply** checks the same version without downloading the
+   archive again. A downgrade or different commit for that tag fails.
+4. **Rollback drill** stages a second verified copy and intentionally
+   expects an incorrect version. It must restore the original symlink and
+   pass the original health check. Look for the final `PASS` line.
+
+Keep the printed paths. All test releases and the CLI stay in that lab
+for inspection. Each helper invocation creates a separate lab. A failed
+first probe removes the new link. An ordinary failed update restores the
+previous link and exits with an error. If interrupted by power loss, inspect
+the lab or start a fresh one. There is no boot recovery or unattended
+activation in this milestone.
+
+For another manual run in the same lab, SSH to the Pi and change into
+the printed rehearsal directory first. Substitute the original volume label
+and the exact printed updater root below.
+
+```sh
+export PATH="$PWD:$HOME/.local/bin:$PATH"
+export VENUS_STORAGE_LABEL=TestStore
+root=/mnt/data/venus-dev/rehearsal.XXXXXXXX/update.XXXXXXXX
+python3 -I updater.py check
+python3 -I updater.py apply "$root"
+python3 -I updater.py test-rollback "$root"
+readlink "$root/current"
+cat "$root/current/manifest.json"
+```
+
+`check` only verifies a temporary download. The other commands require the
+private test root on the expected volume. Never point them at production.
+If a signature, mount or integrity check fails, investigate before retrying.

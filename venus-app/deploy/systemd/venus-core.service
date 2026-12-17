@@ -1,0 +1,30 @@
+[Unit]
+Description=Venus Core
+RequiresMountsFor=@MOUNT@
+AssertPathIsMountPoint=@MOUNT@
+StartLimitIntervalSec=60
+StartLimitBurst=6
+
+[Service]
+Type=exec
+User=venus-core
+Group=venus-runtime
+EnvironmentFile=/etc/venus/venus.env
+ExecStartPre=+/usr/bin/findmnt -n -M @MOUNT@ -t ext4 -S LABEL=@LABEL@
+# A temporary link exists only during a verified update trial.
+ExecStart=/bin/sh -ec 'if test -L /run/venus-update/candidate; then exec /run/venus-update/candidate/venus-core; fi; exec @ROOT@/current/venus-core'
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
