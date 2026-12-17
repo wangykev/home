@@ -13,6 +13,7 @@ only talks to it over its network interface.
 |---|---|
 | [`homeassistant/`](homeassistant/) | The Home Assistant config folder (`/config` on the Pi): `configuration.yaml`, automations, packages, the LLM / voice setup |
 | [`door/`](door/) | Everything for the lobby door: the ESP32 that presses the intercom's Door button, NFC entry for residents, and the visitor check-in page |
+| [`venus-app/`](venus-app/) | Entirety of Venus Core app as well as Venus Voice that handles the voice state machine as well as custom local webserver companion |
 
 ## Secrets
 

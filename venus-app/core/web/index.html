@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Venus Core · Status</title>
+  <style>
+    body { margin: 0; background: #10161d; color: #f2f5f7; font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 28rem; margin: 12vh auto; padding: 1.5rem; }
+    h1 { margin: 0; font-size: 2rem; letter-spacing: -.04em; }
+    dl { margin: 2rem 0; }
+    dl div { display: flex; justify-content: space-between; padding: .85rem 0; border-bottom: 1px solid #32404c; }
+    dt { color: #b1bfcc; }
+    dd { overflow-wrap: anywhere; }
+    strong, a { color: #85e4bf; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Venus Core</h1>
+    <dl>
+      <div><dt>Core health</dt><dd><strong>{{.Status}}</strong></dd></div>
+      <div><dt>Version</dt><dd><code>{{.Version}}</code></dd></div>
+      <div><dt>Voice</dt><dd>Offline</dd></div>
+      <div><dt>Devices</dt><dd>Mock only</dd></div>
+    </dl>
+    <a href="/health">View health JSON</a>
+  </main>
+</body>
+</html>

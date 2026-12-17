@@ -1,0 +1,16 @@
+/core/core
+/core/venus-core
+.pytest_cache/
+.env.*
+!.env.example
+*.local.*
+*.key
+*.pem
+*.log
+*.wav
+*.pcm
+*.raw
+*.db
+*.sqlite*
+models/
+recordings/

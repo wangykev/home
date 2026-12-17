@@ -1,0 +1,119 @@
+name: Venus checks
+
+on:
+  pull_request:
+    paths:
+      - 'venus-app/core/**'
+      - 'venus-app/voice/**'
+      - 'venus-app/deploy/**'
+      - '.github/workflows/venus.yml'
+  push:
+    branches: [main, venus-app]
+    paths:
+      - 'venus-app/core/**'
+      - 'venus-app/voice/**'
+      - 'venus-app/deploy/**'
+      - '.github/workflows/venus.yml'
+
+permissions:
+  contents: read
+
+env:
+  VERSION: venus-v0.1.${{ github.run_number }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      checksum: ${{ steps.package.outputs.checksum }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    defaults:
+      run:
+        working-directory: venus-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.17'
+          enable-cache: false
+      - name: Test Core and embedded site
+        working-directory: venus-app/core
+        run: |
+          go test ./...
+          go vet ./...
+      - name: Test Voice with synthetic PCM
+        working-directory: venus-app/voice
+        run: uv run --locked python -m pytest
+      - name: Build and verify the ARM64 bundle
+        id: package
+        run: |
+          python3 deploy/release.py "$RUNNER_TEMP/venus-arm64" --version "$VERSION"
+          cd "$RUNNER_TEMP"
+          file="$VERSION-linux-arm64.tar.gz"
+          tar -tzf "$file"
+          echo "checksum=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Rehearse an update and rollback on the runner
+        run: python3 -m unittest discover -s deploy -v
+      - name: Pass the checked bundle to the release job
+        id: upload
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'wangykev/home'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: venus-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.VERSION }}-linux-arm64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'wangykev/home'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # No checkout or execution of code from the bundle in this job.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.check.outputs.artifact_id }}
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Check the archive and refuse existing tags
+        env:
+          EXPECTED: ${{ needs.check.outputs.checksum }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="$VERSION-linux-arm64.tar.gz"
+          sha256sum "$file" > SHA256SUMS
+          test "$(cut -d' ' -f1 SHA256SUMS)" = "$EXPECTED"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$VERSION" <<< "$refs"; then
+            echo "::error::Tag $VERSION already exists. Refusing to replace it."
+            exit 1
+          fi
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.VERSION }}-linux-arm64.tar.gz
+          create-storage-record: false
+      - name: Verify provenance and publish the checked commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          file="$VERSION-linux-arm64.tar.gz"
+          gh attestation verify "$file" --bundle "$BUNDLE" \
+            --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/venus.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+          gh release create "$VERSION" "$file" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "Venus ${VERSION#venus-}" \
+            --notes "Linux ARM64 Core and Voice from $GITHUB_SHA. Verify the archive with GitHub artifact attestations before use."
