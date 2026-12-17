@@ -69,6 +69,27 @@ struct PresenceTracker : Service::OccupancySensor {
     sweep();
   }
 
+  // Bumped on every arrival and departure, so the remote module can tell the
+  // set of people at home changed without presence having to know about it.
+  uint32_t changes = 0;
+
+  // Writes {"home":["Kevin","Jace"]} -- residents whose phones are on WiFi.
+  // Returns false, leaving buf unusable, if it does not fit.
+  bool homeJson(char *buf, size_t n) const {
+    int len = snprintf(buf, n, "{\"home\":[");
+    bool first = true;
+    for (size_t i = 0; i < KNOWN_DEVICE_COUNT; i++) {
+      if (len < 0 || len >= (int)n) return false;
+      if (!states[i].present) continue;
+      len += snprintf(buf + len, n - len, "%s\"%s\"", first ? "" : ",",
+                      KNOWN_DEVICES[i].name);
+      first = false;
+    }
+    if (len < 0 || len >= (int)n) return false;
+    len += snprintf(buf + len, n - len, "]}");
+    return len >= 0 && len < (int)n;
+  }
+
 private:
   // Sweep rate is the detection latency for an arrival, so it decides how
   // fast the door can open after a phone joins WiFi.
@@ -127,12 +148,14 @@ private:
     if (seen && !s.present) {
       const uint32_t awayFor = now - s.awaySince;
       s.present = true;
+      changes++;
       homeSpan.addWebLog(true, "[presence] %s arrived (away %lus)",
                     KNOWN_DEVICES[i].name, (unsigned long)(awayFor / 1000));
       considerArrival(i, awayFor);
     } else if (!seen && s.present) {
       s.present = false;
       s.awaySince = now;
+      changes++;
       homeSpan.addWebLog(true, "[presence] %s left", KNOWN_DEVICES[i].name);
     }
   }

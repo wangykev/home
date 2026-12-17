@@ -6,8 +6,8 @@ Everything for the lobby door.
 |---|---|
 | `firmware/DoorOpener/` -- ESP32 door opener (HomeSpan / HomeKit), documented below | Working, in use |
 | Move control into Home Assistant (likely ESPHome) | Planned |
-| NFC tag for residents -- scan to buzz in, no buttons with gloves on | Planned |
-| Visitor check-in -- visitors scan the same tag, enter their name, residents at home get a notification to let them in | Planned |
+| [NFC tag](NFC.md) for residents -- scan to buzz in, no buttons with gloves on | Built, needs a tag + Shortcut setup |
+| [Visitor check-in](visitor/) -- visitors scan the same tag, enter their name, residents at home get a notification to let them in | Built, needs deploying |
 
 The rest of this file documents the current firmware, formerly "Mobile ID".
 

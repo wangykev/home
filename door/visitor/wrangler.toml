@@ -1,0 +1,35 @@
+# Cloudflare Worker for the visitor check-in page. Free plan.
+#
+# Secrets are NOT in this file (the repo is public). Set them with
+#   npx wrangler secret put <NAME>
+# See README.md for the list.
+
+name = "door-visitor"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[observability]
+enabled = true
+
+[vars]
+DOOR_FEED = "door"
+PRESENCE_FEED = "door-presence"
+NTFY_SERVER = "https://ntfy.sh"
+
+# Pending visitor requests. Create with:
+#   npx wrangler kv namespace create VISITS
+# and paste the id it prints here. (Not a secret.)
+[[kv_namespaces]]
+binding = "VISITS"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# 3 visitor submissions per minute per IP, 10 per minute overall.
+[[ratelimits]]
+name = "VISIT_LIMITER"
+namespace_id = "1001"
+simple = { limit = 3, period = 60 }
+
+[[ratelimits]]
+name = "GLOBAL_LIMITER"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }

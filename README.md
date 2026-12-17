@@ -23,5 +23,6 @@ and has a committed template next to it:
 |---|---|
 | `door/firmware/DoorOpener/secrets.h` | `secrets.example.h` |
 | `homeassistant/secrets.yaml` | `secrets.example.yaml` |
+| `door/visitor/.dev.vars` (local dev only; production uses `wrangler secret`) | `.dev.vars.example` |
 
 After cloning, copy each template to its real name and fill it in.

@@ -5,6 +5,7 @@
 #include "HomeSpan.h"
 #include "config.h"
 #include "door_release.h"
+#include "presence.h"
 
 /*
  * The cellular path.
@@ -25,6 +26,9 @@
  *   1. TLS to a pinned root CA  -- nobody can impersonate the broker
  *   2. REMOTE_TOKEN in the body -- a feed leak alone is not enough
  *   3. the grace window         -- a replayed retained value cannot fire
+ *
+ * The same connection also publishes who is home (AIO_PRESENCE_FEED), for the
+ * visitor check-in site. That is outbound only and opens nothing.
  */
 
 // DigiCert Global Root G2. Verified as the actual root of io.adafruit.com's
@@ -57,7 +61,9 @@ MrY=
 
 class RemoteButton {
 public:
-  explicit RemoteButton(DoorRelease *door) : _door(door), _mqtt(_tls) {}
+  // presence may be null, which simply disables the who's-home feed.
+  RemoteButton(DoorRelease *door, const PresenceTracker *presence)
+      : _door(door), _presence(presence), _mqtt(_tls) {}
 
   void begin() {
     _tls.setCACert(AIO_ROOT_CA);
@@ -67,6 +73,8 @@ public:
     });
 
     snprintf(_topic, sizeof(_topic), "%s/feeds/%s", AIO_USERNAME, AIO_FEED);
+    snprintf(_presenceTopic, sizeof(_presenceTopic), "%s/feeds/%s",
+             AIO_USERNAME, AIO_PRESENCE_FEED);
     snprintf(_clientId, sizeof(_clientId), "mobileid-%08lX",
              (unsigned long)(uint32_t)ESP.getEfuseMac());
 
@@ -83,10 +91,12 @@ public:
       return;
     }
     _mqtt.loop();
+    publishPresence();
   }
 
 private:
-  DoorRelease        *_door;
+  DoorRelease           *_door;
+  const PresenceTracker *_presence;
   WiFiClientSecure    _tls;
   PubSubClient        _mqtt;
 
@@ -96,6 +106,48 @@ private:
   uint32_t _backoffMs    = REMOTE_RETRY_MIN_MS;
   uint32_t _graceUntil   = 0;
 
+  char     _presenceTopic[96] = {0};
+  bool     _presenceForce     = true;    // publish at the next chance
+  bool     _presenceTried     = false;
+  uint32_t _presenceTriedAt   = 0;
+  uint32_t _presenceSeen      = 0;       // PresenceTracker::changes last sent
+
+  // Publishes on change, and on the heartbeat so readers can spot a stale
+  // value -- but never more often than PRESENCE_MIN_INTERVAL_MS, whatever
+  // presence is doing. A failed publish waits out the same interval.
+  void publishPresence() {
+    if (!_presence) return;
+
+    const uint32_t now = millis();
+    const uint32_t since = now - _presenceTriedAt;
+    if (_presenceTried && since < PRESENCE_MIN_INTERVAL_MS) return;
+
+    const bool changed = _presenceForce || _presence->changes != _presenceSeen;
+    if (_presenceTried && !changed && since < PRESENCE_HEARTBEAT_MS) return;
+
+    _presenceTried   = true;
+    _presenceTriedAt = now;
+    const uint32_t seen = _presence->changes;
+
+    char json[160];
+    if (!_presence->homeJson(json, sizeof(json))) {
+      // Names too long for the buffer. Retrying cannot help; log once per
+      // heartbeat rather than every interval.
+      homeSpan.addWebLog(true, "[remote] presence JSON too long, not published");
+      _presenceForce = false;
+      _presenceSeen  = seen;
+      return;
+    }
+
+    if (_mqtt.publish(_presenceTopic, json)) {
+      _presenceForce = false;
+      _presenceSeen  = seen;
+    } else {
+      homeSpan.addWebLog(true, "[remote] presence publish failed, will retry");
+      _presenceForce = true;
+    }
+  }
+
   void reconnect() {
     // Blocks for the TLS handshake, typically 1-3 s. Only reached on a real
     // disconnect, and the backoff keeps it from stalling the main loop
@@ -103,6 +155,7 @@ private:
     if (_mqtt.connect(_clientId, AIO_USERNAME, AIO_KEY) && _mqtt.subscribe(_topic)) {
       _graceUntil = millis() + REMOTE_GRACE_MS;
       _backoffMs  = REMOTE_RETRY_MIN_MS;
+      _presenceForce = true;               // republish now that we are back
       homeSpan.addWebLog(true, "[remote] connected");
       return;
     }

@@ -80,7 +80,7 @@ void setup() {
     auto *arm = new ArmingSwitch();
       new Characteristic::Name("Auto Unlock");
 
-    new PresenceTracker(door, arm);
+    auto *presence = new PresenceTracker(door, arm);
       new Characteristic::Name("Someone Home");
 
   // Independent of the HomeKit tree above -- does not need a home hub, an
@@ -93,7 +93,7 @@ void setup() {
   // Outbound-only connection to Adafruit IO -- works from cellular with no
   // port forwarding. See the warning above REMOTE_ENABLED in config.h.
   if (REMOTE_ENABLED) {
-    remote = new RemoteButton(door);
+    remote = new RemoteButton(door, presence);
     remote->begin();
   }
 

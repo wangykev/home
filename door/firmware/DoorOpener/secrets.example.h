@@ -28,4 +28,6 @@ constexpr RemoteUser REMOTE_USERS[] = {
   {"Resident", "change-me"},
   {"Resident", "change-me"},
   {"Resident", "change-me"},
+  // The visitor check-in site (door/visitor/). Same value as its VISITOR_TOKEN secret.
+  {"Visitor", "long-random-token-no-colons"},
 };

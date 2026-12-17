@@ -1,0 +1,8 @@
+# Copy to .dev.vars (gitignored) for `npm run dev`. Same names as the
+# production secrets in README.md.
+AIO_USERNAME=your-adafruit-username
+AIO_KEY=aio_xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+VISITOR_TOKEN=the-Visitor-token-from-secrets.h
+SIGNING_KEY=at-least-32-random-characters-xxxxxxxxxxxxx
+TAG_SLUG=random-slug-from-the-tag-url
+RESIDENTS=[{"name":"Kevin","ntfy_topic":"door-kevin-xxxxxxxxxxxxxxxxxxxx"}]

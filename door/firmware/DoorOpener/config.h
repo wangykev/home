@@ -188,6 +188,20 @@ constexpr bool REMOTE_ENABLED = true;
 // (defined in secrets.h)
 constexpr char AIO_FEED[]     = "door";
 
+// Who's home, for the visitor check-in site (door/visitor/). Over the same
+// connection, the ESP32 publishes {"home":["Name",...]} -- the residents whose
+// phones are on WiFi -- whenever that changes, and at least every heartbeat so
+// a reader can tell a fresh answer from a stale one. The site notifies only
+// the people at home, and everyone if this is stale or says nobody is.
+//
+// The minimum interval matters: Adafruit IO's free tier allows 30 messages a
+// minute and throttles the whole connection past that, which would take the
+// remote button down with it. A phone flapping on and off WiFi must not be
+// able to cause that.
+constexpr char     AIO_PRESENCE_FEED[]       = "door-presence";
+constexpr uint32_t PRESENCE_HEARTBEAT_MS     = 10UL * 60 * 1000;
+constexpr uint32_t PRESENCE_MIN_INTERVAL_MS  = 10UL * 1000;
+
 // Second secret, checked in the message body -- one per person. You invent
 // these; they are not issued by Adafruit and mean nothing outside this
 // project. Everyone shares the single AIO_KEY above (that authorises
