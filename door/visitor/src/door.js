@@ -14,7 +14,8 @@ const AIO_API = 'https://io.adafruit.com/api/v2';
 export const PRESENCE_MAX_AGE_MS = 25 * 60 * 1000;
 
 function feedUrl(env, feed) {
-  return `${AIO_API}/${encodeURIComponent(env.AIO_USERNAME)}/feeds/${encodeURIComponent(feed)}`;
+  // AIO_API overrides the address for local testing against a mock; unset in production.
+  return `${env.AIO_API || AIO_API}/${encodeURIComponent(env.AIO_USERNAME)}/feeds/${encodeURIComponent(feed)}`;
 }
 
 export async function openDoor(env, note) {

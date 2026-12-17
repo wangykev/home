@@ -16,6 +16,11 @@ export function parseResidents(raw) {
     if (typeof r.ntfy_topic !== 'string' || r.ntfy_topic.length < 20) {
       throw new Error(`resident ${r.name}: ntfy_topic must be a random string of at least 20 chars`);
     }
+    // key: their control page (/r/<key>). Optional; without it they just
+    // can't change party mode.
+    if (r.key !== undefined && (typeof r.key !== 'string' || r.key.length < 20)) {
+      throw new Error(`resident ${r.name}: key must be a random string of at least 20 chars`);
+    }
   }
   return list;
 }

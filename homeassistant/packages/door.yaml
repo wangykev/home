@@ -1,0 +1,98 @@
+# Lobby door: party mode, controlled from Home Assistant.
+#
+# Party mode lives on the visitor site (door/visitor/ in this repo). While
+# it's on, guests who check in at the door tag are let in automatically. This
+# package mirrors it as a switch, so anyone in the Home Assistant app can flip
+# it, plus a picker for how long it lasts.
+#
+# Needs two entries in secrets.yaml (see secrets.example.yaml):
+#   door_party_url   https://door.daa4crib.workers.dev/api/party
+#   door_api_auth    "Bearer <HA_API_TOKEN>" -- the token is in
+#                    door/visitor/.secrets.local.json on Kevin's machine
+#
+# Entities:
+#   switch.party_mode               on/off; turning on uses the picker below
+#   input_select.party_mode_hours   2 / 4 / 8 hours
+#   binary_sensor.door_party_mode   what the site says (refreshed every minute)
+#   sensor.door_party_mode_until    when it switches itself off
+
+input_select:
+  party_mode_hours:
+    name: Party mode length (hours)
+    options: ["2", "4", "8"]
+    initial: "4"
+    icon: mdi:timer-outline
+
+# Reads the site's state. Also picks up changes made from the residents'
+# own party-mode links, within a minute.
+rest:
+  - resource: !secret door_party_url
+    headers:
+      Authorization: !secret door_api_auth
+    scan_interval: 60
+    binary_sensor:
+      - name: Door party mode
+        unique_id: door_party_mode_state
+        icon: mdi:party-popper
+        value_template: "{{ value_json.on }}"
+    sensor:
+      - name: Door party mode until
+        unique_id: door_party_mode_until
+        device_class: timestamp
+        value_template: "{{ value_json.until_iso if value_json.on else none }}"
+
+rest_command:
+  door_party_on:
+    url: !secret door_party_url
+    method: POST
+    headers:
+      Authorization: !secret door_api_auth
+    content_type: application/json
+    # `by` names the person in everyone's notification ("Kevin turned on party
+    # mode"). Empty when unknown, and then the notification names nobody.
+    payload: '{"action": "on", "hours": {{ hours | int }}, "by": {{ by | default("") | tojson }}}'
+  door_party_off:
+    url: !secret door_party_url
+    method: POST
+    headers:
+      Authorization: !secret door_api_auth
+    content_type: application/json
+    payload: '{"action": "off", "by": {{ by | default("") | tojson }}}'
+
+template:
+  - switch:
+      - name: Party mode
+        unique_id: door_party_mode_switch
+        icon: mdi:party-popper
+        state: "{{ is_state('binary_sensor.door_party_mode', 'on') }}"
+        turn_on:
+          # The name of the person whose Home Assistant login flipped the
+          # switch: the user id from this action's context, matched to a
+          # person. Blank for automations, which have no user.
+          - variables:
+              who: >-
+                {% set uid = context.user_id if context is defined and context.user_id else none %}
+                {{ (states.person | selectattr('attributes.user_id', 'eq', uid)
+                    | map(attribute='attributes.friendly_name') | first | default('')) if uid else '' }}
+          - action: rest_command.door_party_on
+            data:
+              hours: "{{ states('input_select.party_mode_hours') | int(4) }}"
+              by: "{{ who }}"
+          - action: homeassistant.update_entity
+            target:
+              entity_id: binary_sensor.door_party_mode
+        turn_off:
+          # The name of the person whose Home Assistant login flipped the
+          # switch: the user id from this action's context, matched to a
+          # person. Blank for automations, which have no user.
+          - variables:
+              who: >-
+                {% set uid = context.user_id if context is defined and context.user_id else none %}
+                {{ (states.person | selectattr('attributes.user_id', 'eq', uid)
+                    | map(attribute='attributes.friendly_name') | first | default('')) if uid else '' }}
+          - action: rest_command.door_party_off
+            data:
+              by: "{{ who }}"
+          - action: homeassistant.update_entity
+            target:
+              entity_id: binary_sensor.door_party_mode

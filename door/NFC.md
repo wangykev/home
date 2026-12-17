@@ -25,7 +25,7 @@ Deploy the visitor site first ([visitor/README.md](visitor/README.md)), then:
 
 1. Install **NFC Tools** (free, iOS and Android).
 2. **Write → Add a record → URL/URI** → paste the tag URL
-   (`https://door-visitor.<you>.workers.dev/v/<TAG_SLUG>`).
+   (`https://door.daa4crib.workers.dev/v/<TAG_SLUG>`).
 3. **Write**, and hold the phone's top edge to the tag.
 4. Scan it with a phone that has no Shortcut set up. It should offer to open
    the visitor page.

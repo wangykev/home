@@ -14,12 +14,47 @@ resident's phone ◀──── ntfy push: "Sam is at the front door" ───
   /a/<signed link>  "Let Sam in?"  ──[Buzz them in]──▶ Worker ──▶ Adafruit IO ──▶ ESP32 ──▶ relay
 ```
 
-Everything runs on free tiers: Cloudflare Workers + KV, ntfy.sh, Adafruit IO.
+Everything runs on free tiers: Cloudflare Workers + a Durable Object, ntfy.sh, Adafruit IO.
+
+## Party mode
+
+For parties, any resident can have the door let guests in automatically.
+
+- **Guests see exactly the normal flow:** "Let them know", then "Hang tight",
+  then, after a random 1–5 second pause, the door buzzes and their page says
+  "Walk up the stairs and come in". Nothing on the page mentions party mode, so it feels like
+  the host buzzed them in.
+- **Each resident has a control page** at `/r/<their key>`. Bookmark it or add
+  it to the home screen. It turns party mode on for **2, 4 or 8 hours** or off,
+  and shows the guest link to put in an invite.
+- **It always switches itself off** at the end time, so a forgotten party
+  mode can't leave the building door open to anyone with the link for days.
+- **Everyone else gets a notification** when someone turns it on or off,
+  including the end time.
+- **Arrivals send a quiet, low-priority notification** ("Sam & Alex buzzed
+  in (party mode)"), so there's a record of who came in.
+- If the door can't be reached, the site falls back to the normal flow and
+  asks a resident.
+
+While it's on, anyone with the guest link can open the lobby door. That's the
+point, but it's also why it has an end time.
+
+### From Home Assistant
+
+`homeassistant/packages/door.yaml` adds a **Party mode** switch and a 2/4/8
+hour picker to Home Assistant. Behind it is a small API on this site,
+`/api/party`, that only answers requests carrying the `HA_API_TOKEN` secret.
+To anyone else it's a 404 like every other unknown path. The switch, the
+residents' own party-mode links and the notifications all control and report
+the same party mode.
 
 ## Security model
 
-- **The visitor side can only send a notification.** Opening the door always
-  takes a resident's tap on a signed link that expires after 10 minutes.
+- **Outside party mode, the visitor side can only send a notification.**
+  Every resident tap that reaches the door shows "Buzzing now". Taps that
+  land together buzz once, and a tap after the first buzz is over buzzes
+  again, for a guest who missed it.
+  Opening the door takes a resident's tap on a signed link that expires after 5 minutes.
   Opening a link only shows a confirm page; nothing opens until the resident
   presses the button. Link previews and prefetchers load links on their own,
   so loading a link must never be enough.
@@ -29,7 +64,21 @@ Everything runs on free tiers: Cloudflare Workers + KV, ntfy.sh, Adafruit IO.
   and any guessed path return 404, so internet scanners find nothing.
   Anyone who has scanned the tag knows the path. That's fine, because all it
   can do is send you a notification.
-- **Spam brakes:** 3 submissions a minute per IP and 10 a minute overall,
+- **Each scan gets a page that lasts 5 minutes.** The tag's URL redirects to
+  a fresh page address with a signed, expiring token, and submitting a name
+  needs that token. Once it runs out, or a visit is over (nobody answered,
+  or the 2-minute buzz-again window closed), the page says to scan the tag
+  again, and so does refreshing it. A tab left open can't send anything
+  later, even in party mode. The tag's own URL never changes, so someone who
+  saves it can still get a fresh page; only a tag that changes its URL on
+  every tap (NTAG 424 DNA) would close that.
+- **Instant "Walk up the stairs and come in":** state lives in one Durable Object (`src/house.js`),
+  not KV, whose reads lag by up to a minute. The visitor's page holds a
+  request open and is answered the moment a resident taps, typically within
+  a few tens of milliseconds. The same object makes approvals atomic, so two
+  residents tapping at once buzz the door once.
+- **Spam brakes:** 5 submissions a minute per IP, 3 a minute for the same
+  name (from any IP), and 10 a minute overall,
   plus a hidden form field that bots fill in and people never see.
 - **The door is opened with its own `Visitor` token** in the ESP32's
   `REMOTE_USERS`. Delete that line and reflash to cut this site off
@@ -37,7 +86,7 @@ Everything runs on free tiers: Cloudflare Workers + KV, ntfy.sh, Adafruit IO.
 - **Trust in ntfy.sh:** approval links pass through ntfy.sh, and each
   resident's topic name is the only thing protecting their notifications.
   Topic names are long random strings, and a link works only once and only
-  for 10 minutes. Moving notifications to Home Assistant's app later removes
+  for 5 minutes. Moving notifications to Home Assistant's app later removes
   this third party.
 
 ## Setup
@@ -51,11 +100,10 @@ Create a free account at <https://dash.cloudflare.com/sign-up>, then:
 ```sh
 npm install
 npx wrangler login
-npx wrangler kv namespace create VISITS
 ```
 
-Paste the `id` the last command prints into `wrangler.toml`, replacing
-`REPLACE_WITH_KV_NAMESPACE_ID`. The id is not a secret.
+The Durable Object that holds the site's state is created by the first
+deploy; there's nothing to set up for it.
 
 ### 2. Generate the random values
 
@@ -82,14 +130,17 @@ npx wrangler secret put VISITOR_TOKEN   # the "Visitor" token in REMOTE_USERS (s
 npx wrangler secret put SIGNING_KEY     # from step 2
 npx wrangler secret put TAG_SLUG        # from step 2
 npx wrangler secret put RESIDENTS       # JSON, see below
+npx wrangler secret put HA_API_TOKEN    # optional: lets Home Assistant control party mode
 ```
 
 `RESIDENTS` is one line of JSON. Each `name` must match the name in
 `KNOWN_DEVICES` in `secrets.h` exactly, because that's how the site knows
-whose phone is home:
+whose phone is home. `key` is the random part of that person's party-mode
+control page, `/r/<key>`. A resident without a `key` simply can't change
+party mode.
 
 ```json
-[{"name":"Kevin","ntfy_topic":"door-kevin-..."},{"name":"Derek","ntfy_topic":"door-derek-..."},{"name":"Jace","ntfy_topic":"door-jace-..."},{"name":"Jaehyun","ntfy_topic":"door-jaehyun-..."}]
+[{"name":"Kevin","ntfy_topic":"door-kevin-...","key":"..."},{"name":"Derek","ntfy_topic":"door-derek-...","key":"..."}]
 ```
 
 ### 5. Deploy
@@ -98,7 +149,7 @@ whose phone is home:
 npm run deploy
 ```
 
-It prints the site's address, e.g. `https://door-visitor.<you>.workers.dev`.
+It prints the site's address, e.g. `https://door.daa4crib.workers.dev`.
 The tag URL is that address plus `/v/<TAG_SLUG>`.
 
 If the deploy rejects the `[[ratelimits]]` blocks on the free plan, delete
@@ -121,7 +172,7 @@ The `door-presence` feed should appear in Adafruit IO within a minute.
 1. Open the tag URL on your phone and submit a name.
 2. Your phone gets a notification within a few seconds.
 3. Tap it, then tap **Buzz them in**. The door buzzes, and the visitor page
-   switches to "Come on in".
+   switches to "Walk up the stairs and come in".
 
 Then set up the tag: see [../NFC.md](../NFC.md).
 
@@ -130,8 +181,9 @@ Then set up the tag: see [../NFC.md](../NFC.md).
 | Task | How |
 |---|---|
 | Add or remove a resident | Update `RESIDENTS` (and `KNOWN_DEVICES` in the firmware) |
+| Revoke someone's control page | Give them a new `key` in `RESIDENTS` |
 | Cut the site off from the door | Delete the `Visitor` line in `secrets.h`, reflash |
-| Logs | `npx wrangler tail`, or the Cloudflare dashboard → Workers → door-visitor → Logs |
+| Logs | `npx wrangler tail`, or the Cloudflare dashboard → Workers → door → Logs |
 | Run the tests | `npm test` (no Cloudflare account needed) |
 | Run locally | Copy `.dev.vars.example` to `.dev.vars`, then `npm run dev` |
 

@@ -4,7 +4,7 @@
 #   npx wrangler secret put <NAME>
 # See README.md for the list.
 
-name = "door-visitor"
+name = "door"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
 
@@ -15,18 +15,29 @@ enabled = true
 DOOR_FEED = "door"
 PRESENCE_FEED = "door-presence"
 NTFY_SERVER = "https://ntfy.sh"
+# For times shown on the party mode page and in notifications.
+TIMEZONE = "America/New_York"
 
-# Pending visitor requests. Create with:
-#   npx wrangler kv namespace create VISITS
-# and paste the id it prints here. (Not a secret.)
-[[kv_namespaces]]
-binding = "VISITS"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+# All state (visits, party mode) lives in one Durable Object, src/house.js.
+# SQLite-backed, which is what the free plan supports.
+[[durable_objects.bindings]]
+name = "HOUSE"
+class_name = "House"
 
-# 3 visitor submissions per minute per IP, 10 per minute overall.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["House"]
+
+# Visitor submissions: 5 a minute per IP, 3 a minute for the same name (from
+# anywhere), 10 a minute overall.
 [[ratelimits]]
 name = "VISIT_LIMITER"
 namespace_id = "1001"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "NAME_LIMITER"
+namespace_id = "1003"
 simple = { limit = 3, period = 60 }
 
 [[ratelimits]]

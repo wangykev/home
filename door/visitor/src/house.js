@@ -1,0 +1,161 @@
+// All of the site's state, in one Durable Object: visits and party mode.
+//
+// Why not KV: KV caches reads for up to a minute per Cloudflare location, so
+// a visitor's phone could keep seeing "waiting" long after a resident let
+// them in -- and the buzz only lasts a few seconds. A Durable Object is one
+// instance with strongly consistent storage, and it can hold a visitor's
+// status request open and answer it the instant the door opens.
+//
+// It also makes every check-then-change atomic: while this object awaits its
+// own storage, no other request is let in (Cloudflare's "input gates"), so two
+// residents tapping at once can't both open the door.
+
+import { DurableObject } from 'cloudflare:workers';
+import { PARTY_HOURS } from './party.js';
+import { REBUZZ_GAP_MS, rebuzzLeftMs } from './visit.js';
+
+const VISIT_TTL_MS = 60 * 60 * 1000; // kept for an hour, then purged
+const OPENING_STALE_MS = 15 * 1000; // a claim older than this was abandoned
+
+export class House extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.waiters = new Map(); // visit id -> Set of callbacks to wake
+  }
+
+  // ------------------------------------------------------------- visits ---
+
+  async createVisit(id, visit) {
+    await this.ctx.storage.put(`visit:${id}`, visit);
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + VISIT_TTL_MS);
+  }
+
+  async getVisit(id, now = Date.now()) {
+    const visit = await this.ctx.storage.get(`visit:${id}`);
+    return visit && now - visit.createdAt <= VISIT_TTL_MS ? visit : null;
+  }
+
+  // Long poll: returns as soon as the visit is let in, or after timeoutMs.
+  async waitForApproval(id, timeoutMs) {
+    const visit = await this.getVisit(id);
+    if (!visit || visit.status === 'approved' || timeoutMs <= 0) return visit;
+    await new Promise((resolve) => {
+      let set = this.waiters.get(id);
+      if (!set) this.waiters.set(id, (set = new Set()));
+      const done = () => {
+        clearTimeout(timer);
+        set.delete(done);
+        if (!set.size) this.waiters.delete(id);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      set.add(done);
+    });
+    return this.getVisit(id);
+  }
+
+  // Step 1 of opening the door for a visit: reserve it, so taps that land
+  // together buzz the door once. Results:
+  //   ok      go ahead and open (first: whether this lets them in at all)
+  //   recent  the door was just buzzed for them; don't buzz again
+  //   gone    no such visit, or it has expired
+  // A visit that was let in a while ago can be opened again -- the resident
+  // is choosing to buzz, maybe because the guest missed it.
+  async claim(id, now = Date.now()) {
+    const visit = await this.getVisit(id, now);
+    if (!visit) return { result: 'gone' };
+    const inFlight = visit.openingAt && now - visit.openingAt < OPENING_STALE_MS;
+    const justBuzzed = visit.lastBuzzAt && now - visit.lastBuzzAt < REBUZZ_GAP_MS;
+    if (inFlight || justBuzzed) return { result: 'recent', visit };
+    visit.openingAt = now;
+    await this.ctx.storage.put(`visit:${id}`, visit);
+    return { result: 'ok', visit, first: visit.status !== 'approved' };
+  }
+
+  // Step 2, once the door has been told to open. The first time, marks the
+  // visit let in and wakes the visitor's page.
+  async finishOpen(id, by, now = Date.now()) {
+    const visit = await this.ctx.storage.get(`visit:${id}`);
+    const first = visit.status !== 'approved';
+    delete visit.openingAt;
+    visit.lastBuzzAt = now;
+    if (first) Object.assign(visit, { status: 'approved', approvedBy: by, approvedAt: now });
+    await this.ctx.storage.put(`visit:${id}`, visit);
+    if (first) this.wake(id);
+    return { visit, first };
+  }
+
+  // The open failed: drop the reservation so it can be tried again.
+  async releaseClaim(id) {
+    const visit = await this.ctx.storage.get(`visit:${id}`);
+    if (!visit?.openingAt) return;
+    delete visit.openingAt;
+    await this.ctx.storage.put(`visit:${id}`, visit);
+  }
+
+  // Party mode: nobody was asked, so record who would be told if the
+  // automatic open fails and residents have to be asked after all.
+  async setNotified(id, names) {
+    const visit = await this.ctx.storage.get(`visit:${id}`);
+    if (!visit) return;
+    visit.notified = names;
+    await this.ctx.storage.put(`visit:${id}`, visit);
+  }
+
+  // Buzz again: reserve a turn atomically, so taps can't race past the gap
+  // or the cap. undoRebuzz hands the turn back if the open then fails.
+  async claimRebuzz(id, now = Date.now()) {
+    const visit = await this.getVisit(id, now);
+    if (!visit) return { result: 'gone' };
+    if (visit.status !== 'approved') return { result: 'notyet' };
+    if (rebuzzLeftMs(visit, now) <= 0) return { result: 'closed' };
+    const inFlight = visit.openingAt && now - visit.openingAt < OPENING_STALE_MS;
+    if (inFlight || (visit.lastBuzzAt && now - visit.lastBuzzAt < REBUZZ_GAP_MS)) return { result: 'gap' };
+    const prev = { lastBuzzAt: visit.lastBuzzAt ?? null, rebuzzes: visit.rebuzzes || 0 };
+    visit.lastBuzzAt = now;
+    visit.rebuzzes = prev.rebuzzes + 1;
+    await this.ctx.storage.put(`visit:${id}`, visit);
+    return { result: 'ok', visit, prev };
+  }
+
+  async undoRebuzz(id, prev) {
+    const visit = await this.ctx.storage.get(`visit:${id}`);
+    if (!visit) return;
+    visit.rebuzzes = prev.rebuzzes;
+    if (prev.lastBuzzAt) visit.lastBuzzAt = prev.lastBuzzAt;
+    else delete visit.lastBuzzAt;
+    await this.ctx.storage.put(`visit:${id}`, visit);
+  }
+
+  wake(id) {
+    for (const done of [...(this.waiters.get(id) || [])]) done();
+  }
+
+  // Hourly cleanup of old visits.
+  async alarm() {
+    const now = Date.now();
+    const visits = await this.ctx.storage.list({ prefix: 'visit:' });
+    const stale = [...visits].filter(([, v]) => now - v.createdAt > VISIT_TTL_MS).map(([k]) => k);
+    if (stale.length) await this.ctx.storage.delete(stale);
+    if (visits.size > stale.length) await this.ctx.storage.setAlarm(now + VISIT_TTL_MS);
+  }
+
+  // --------------------------------------------------------- party mode ---
+
+  // The current party, or null when party mode is off or has run out.
+  async getParty(now = Date.now()) {
+    const party = await this.ctx.storage.get('party');
+    return party && party.until > now ? party : null;
+  }
+
+  async startParty(by, hours, now = Date.now()) {
+    if (!PARTY_HOURS.includes(hours)) throw new Error(`unsupported party length: ${hours}`);
+    const party = { by, since: now, until: now + hours * 3600 * 1000 };
+    await this.ctx.storage.put('party', party);
+    return party;
+  }
+
+  async endParty() {
+    await this.ctx.storage.delete('party');
+  }
+}
