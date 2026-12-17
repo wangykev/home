@@ -72,7 +72,7 @@ so start with clean Core and Voice sources. Each run gets a new directory.
 mkdir -p build
 out=$(mktemp -d "$PWD/build/check.XXXXXXXX")
 python3 deploy/release.py "$out/venus-arm64"
-python3 deploy/test_update.py -v
+python3 -m unittest discover -s deploy -v
 ```
 
 The Linux ARM64 directory includes the embedded Core executable, Voice
@@ -87,7 +87,69 @@ v3 with a mismatched health version, and checks v2 again after rollback.
 It also checks that modified files are rejected before launch. Voice only
 runs its offline entry point. No microphone, service manager or Pi is needed.
 
-The [CI workflow](../.github/workflows/venus.yml) runs these checks and
-the Core and Voice suites for changes to Core, Voice, deployment tooling
-or the workflow itself. It has read-only repository access. Publishing,
-unattended Pi updates and service restarts remain out of scope here.
+To test packaging locally, add `--version venus-v0.1.0` to the builder
+command above with a fresh output directory. This writes the archive next
+to the runtime directory. It does not create a Git tag or contact GitHub.
+
+## GitHub releases
+
+[Venus checks](../.github/workflows/venus.yml) runs on pull requests and
+pushes to `venus-app` or `main` that change Core, Voice, deployment tooling
+or the workflow. Only a successful push run on `wangykev/home`'s `main`
+can publish. A direct push to that branch also qualifies. Protect `main`
+with review requirements before relying on it for distribution. Avoid
+requiring a path-filtered check on unrelated changes.
+
+The version is `venus-v0.1.N`, where N is the workflow run number. Gaps
+are expected because PRs and branch builds also consume numbers. The tag,
+Core health version and manifest version agree. The manifest also names
+the full source commit. The workflow requests that GitHub leave the shared
+repository's Latest designation alone. Select releases by the Venus prefix.
+
+### First release
+
+1. In **Settings → Actions → General**, check that the repository allows
+   `actions/checkout`, `astral-sh/setup-uv`, `actions/upload-artifact`,
+   `actions/download-artifact` and `actions/attest`. Keep default workflow
+   permissions read-only. The separate release job requests only contents,
+   attestations and OIDC token write access. No custom secrets are needed.
+2. Push the branch and open a PR into `main`. Confirm that **check** passes
+   and **release** is skipped. Review the workflow before merging.
+3. After merging, open the **Venus checks** run for the push to `main`.
+   It transfers the tested archive by artifact ID, verifies its SHA-256,
+   creates and checks a GitHub provenance attestation, then publishes the
+   release at that exact commit. It refuses to replace an existing tag.
+4. Under **Releases**, look for the matching Venus tag, a Linux ARM64
+   `.tar.gz` and `SHA256SUMS`. GitHub's automatic source archives contain
+   the whole repository. Use the explicit runtime archive for Venus.
+   Publishing leaves Pi services unchanged.
+
+### Verify a download on macOS
+
+Use a current authenticated [GitHub CLI](https://cli.github.com/).
+Copy the actual tag from Releases and the full 40-character commit SHA
+from the successful main run. Replace both example values below.
+
+```sh
+(
+  set -eu
+  tag=venus-v0.1.12
+  commit=REPLACE_WITH_MAIN_COMMIT_SHA
+  repo=wangykev/home
+  file="$tag-linux-arm64.tar.gz"
+  dir=$(mktemp -d)
+  cd "$dir"
+  gh release download "$tag" --repo "$repo" -p "$file" -p SHA256SUMS
+  gh attestation verify "$file" --repo "$repo" --deny-self-hosted-runners \
+    --signer-workflow "$repo/.github/workflows/venus.yml" \
+    --source-ref refs/heads/main --source-digest "$commit"
+  test "$(shasum -a 256 "$file")" = "$(cat SHA256SUMS)"
+  tar -xOzf "$file" manifest.json
+  echo "Verified download in $dir"
+)
+```
+
+If verification fails, stop before installing. A checksum alone cannot
+establish who built a release. For details, see the
+[verification flags](https://cli.github.com/manual/gh_attestation_verify)
+and [GitHub attestation requirements](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations).

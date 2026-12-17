@@ -1,12 +1,14 @@
-"""Build a local Venus bundle. No publishing or service management."""
+"""Build a Venus directory and optionally package it for GitHub Releases."""
 
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
-import sys
+import tarfile
 
 APP = Path(__file__).resolve().parents[1]
 VOICE = ("voice/main.py", "voice/pyproject.toml", "voice/uv.lock")
@@ -77,14 +79,40 @@ def verify(directory, pin, commit, version, target):
         raise ValueError("release verification failed")
 
 
+def package(directory, version):
+    """Keep the archive portable and include only the verified runtime files."""
+    archive = directory.parent / f"{version}-linux-arm64.tar.gz"
+    with tarfile.open(archive, "x:gz", format=tarfile.USTAR_FORMAT) as tar:
+        for name in ("manifest.json", *FILES):
+            source = directory / name
+            member = tarfile.TarInfo(name)
+            member.size = source.stat().st_size
+            member.mode = 0o755 if name == "venus-core" else 0o644
+            with source.open("rb") as stream:
+                tar.addfile(member, stream)
+    return archive
+
+
+def release_version(value):
+    if not re.fullmatch(r"venus-v[0-9]+\.[0-9]+\.[0-9]+", value):
+        raise argparse.ArgumentTypeError("expected venus-vMAJOR.MINOR.PATCH")
+    return value
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: python3 deploy/release.py NEW_DIRECTORY")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--version", type=release_version, help="also create a tagged archive")
+    args = parser.parse_args()
     if subprocess.check_output(["git", "status", "--porcelain", "--", "core", "voice"], cwd=APP):
-        sys.exit("Core or Voice has local changes. Use a clean revision for a versioned bundle.")
+        parser.error("Core or Voice has local changes. Use a clean revision for a versioned bundle.")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=APP, text=True).strip()
-    dest = Path(sys.argv[1])
-    build(dest, commit, "linux-arm64")
-    pin = seal(dest, commit, commit, "linux-arm64")
-    verify(dest, pin, commit, commit, "linux-arm64")
+    dest = args.directory
+    version = args.version or commit
+    build(dest, version, "linux-arm64")
+    pin = seal(dest, commit, version, "linux-arm64")
+    verify(dest, pin, commit, version, "linux-arm64")
     print(f"Verified {dest} at {commit}\nManifest SHA-256 {pin}")
+    if args.version:
+        archive = package(dest, version)
+        print(f"{digest(archive)}  {archive.name}")
