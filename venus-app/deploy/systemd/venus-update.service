@@ -1,0 +1,35 @@
+[Unit]
+Description=Verify a Venus release and try it against the running Core
+RequiresMountsFor=@MOUNT@
+AssertPathIsMountPoint=@MOUNT@
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=venus-update
+Group=venus-runtime
+EnvironmentFile=/etc/venus/venus.env
+Environment=PATH=/usr/local/lib/venus:/usr/bin:/bin HOME=/run/venus-update
+RuntimeDirectory=venus-update
+RuntimeDirectoryMode=0750
+UMask=0027
+ExecStartPre=+/usr/bin/findmnt -n -M @MOUNT@ -t ext4 -S LABEL=@LABEL@
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/venus/service.py stage
+# Only the fixed mount and service commands run privileged. They never read
+# executable content or arguments from an archive or from the release tree.
+ExecStart=+/bin/sh -ec 'if test -L /run/venus-update/candidate; then exec /usr/bin/systemctl restart venus-core.service; fi'
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/venus/service.py confirm
+ExecStopPost=/usr/bin/python3 -I -B /usr/local/lib/venus/service.py recover
+ExecStopPost=+/bin/sh -ec 'if test -f /run/venus-update/restore; then exec /usr/bin/systemctl restart venus-core.service; elif test -f /run/venus-update/stop; then exec /usr/bin/systemctl stop venus-core.service; fi'
+ExecStopPost=/usr/bin/python3 -I -B /usr/local/lib/venus/service.py verify
+TimeoutStartSec=6min
+TimeoutStopSec=60s
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=@ROOT@
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic Venus release check (opt-in)
+
+[Timer]
+OnActiveSec=2min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=20s
+AccuracySec=10s
+Unit=venus-update.service
+
+[Install]
+WantedBy=timers.target

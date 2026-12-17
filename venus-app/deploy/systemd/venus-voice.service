@@ -1,0 +1,22 @@
+[Unit]
+Description=Venus Voice (offline skeleton, reserved for a future runtime)
+RequiresMountsFor=@MOUNT@
+AssertPathIsMountPoint=@MOUNT@
+ConditionPathExists=/etc/venus/voice-enabled
+
+[Service]
+Type=oneshot
+User=venus-voice
+Group=venus-runtime
+ExecStartPre=+/usr/bin/findmnt -n -M @MOUNT@ -t ext4 -S LABEL=@LABEL@
+ExecStart=/bin/sh -ec 'exec @ROOT@/current/voice/.venv/bin/python -I -B @ROOT@/current/voice/main.py'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
