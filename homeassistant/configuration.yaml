@@ -1,0 +1,15 @@
+# Home Assistant configuration. This folder is HA's /config directory.
+# Starter config: replace it with the real one from the Pi if HA is already set up.
+
+default_config:
+
+homeassistant:
+  # One file per feature in packages/ (e.g. packages/door.yaml). Each package can
+  # hold its own automations, scripts, helpers and sensors, so a feature's
+  # config stays together instead of being spread across the top-level files.
+  packages: !include_dir_named packages
+
+# Written by the UI editors. Hand-written automations should go in packages/.
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
