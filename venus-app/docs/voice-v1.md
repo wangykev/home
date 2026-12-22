@@ -33,7 +33,8 @@ carries that ID. Example Voice → Core sequence before the first binary message
 ```
 
 - Voice captures interleaved stereo once and selects one configurable channel
-  (left initially). Keep up to 3 seconds of mono history in RAM (96,000 bytes).
+  for wake detection and speech capture. Keep up to 3 seconds of mono history
+  in RAM (96,000 bytes).
   Include about 300 ms of pre-roll on activation. Keep networking and inference
   outside the capture callback.
 - Send raw mono PCM in binary messages without WAV headers. Each 10 ms window

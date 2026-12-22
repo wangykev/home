@@ -1,0 +1,39 @@
+# Copy to voice.local.yaml for private changes. Configuration never opens the mic.
+audio:
+  device: "hw:CARD=Array,DEV=0"
+  channel: right           # Shared by wake detection and speech capture.
+
+# Foreground diagnostics. Paths are relative to this YAML file.
+wake:
+  model: models/hey_venus.json
+  sha256: "d3a4e79ab6d65abb7d51cb8b2ae64c597be3384be978fd5d318394a3240f254e"
+  threshold: 0.95          # Trigger above this smoothed score.
+  cooldown_ms: 2000        # Minimum time between triggers, in 10 ms steps.
+
+speech:
+  vad_aggressiveness: 3    # 0–3. Higher rejects more background noise.
+  min_speech_dbfs: -40     # Raise toward zero to reject more quiet sounds.
+  start_ms: 180            # Qualifying speech within a window 50 ms longer.
+  silence_timeout_ms: 700  # 10 ms steps after the last qualifying frame
+
+conversation:
+  pre_roll_ms: 300          # Extra history before speech confirmation begins.
+  no_speech_timeout_ms: 5000
+  max_speech_seconds: 20   # Includes pre-roll and trailing silence.
+  follow_up_seconds: 8     # After playback finishes. Zero requires a new wake.
+
+# ReSpeaker ring only. Quote hex values so YAML doesn't treat them as comments.
+# Only ring.py --demo and session.py --seconds N --ring drive LEDs.
+# Black turns the ring off. Thinking and speaking use the breathing effect.
+ring:
+  breath_ms: 1000          # One full dim and brighten cycle (1000–10000 ms).
+  breath_min_percent: 60   # Dimmest RGB level (1–100). 100 keeps it steady.
+  colors:
+    idle:      "#000000"
+    listening: "#2684FF"
+    capturing: "#0066FF"
+    thinking:  "#A855F7"
+    speaking:  "#22C55E"
+    follow_up: "#38BDF8"
+    muted:     "#FF3030"
+    error:     "#FF9500"

@@ -1,0 +1,11 @@
+# Keep all takes, metadata and derived data private, including the Pi data link.
+/data
+/artifacts/
+/exports/
+.ipynb_checkpoints/
+*.zip
+*.tar*
+*.npz
+*.npy
+*.h5
+*.jsonl

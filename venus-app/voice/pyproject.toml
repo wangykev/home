@@ -5,4 +5,13 @@ requires-python = ">=3.11"
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest>=8"]
+# Foreground meters run from the development checkout. The deployed
+# offline Voice skeleton still installs with --no-dev and no network.
+meter = [
+    "webrtcvad-wheels==2.0.14.post1",
+    "pyyaml>=6.0.2,<7",
+    "pymicro-wakeword==2.5.0",
+    "pymicro-features==2.0.2",
+    "pyusb==1.3.1",
+]
+dev = ["pytest>=8", {include-group = "meter"}]

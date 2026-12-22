@@ -13,4 +13,7 @@
 *.db
 *.sqlite*
 models/
+/voice/training/.ipynb_checkpoints/
+hey_venus.zip
+*.tflite
 recordings/

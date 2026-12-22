@@ -1,9 +1,9 @@
 # Venus · Offline Core and Voice
 
-Core serves a read-only status page and a liveness check. Voice is an offline
-format example. Device status is a fixed mock. Neither program contacts
-hardware, providers or home services. The [Voice protocol](docs/voice-v1.md)
-is a proposal only.
+Core serves a read-only status page and a liveness check. Voice opens the
+microphone only for an explicit foreground capture. The meters and session
+test keep audio in RAM. Only the [V2 training collector](voice/training/v2/)
+saves takes you accept. The [Voice protocol](docs/voice-v1.md) is a proposal only.
 
 For permanent setup, follow the [Core-only Pi installation and manual update guide](docs/core-install.md).
 
@@ -37,6 +37,234 @@ no authentication. Keep it on loopback. To change the port and version
 ```sh
 (cd core && VENUS_LISTEN_ADDR=127.0.0.1:18101 go run -ldflags '-X main.version=m1' .)
 ```
+
+## M3 · Pi microphone test
+
+Use an isolated copy of `voice/` on the Pi. Leave the Voice service disabled.
+From that directory, run the offline checks first, then start a ten-second
+capture when the room is ready. Speak briefly after a few quiet seconds.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+uv run --locked python -m pytest -q
+arecord -l
+uv run --locked python main.py --capture 10
+```
+
+Expect 100 frames per second and a higher peak when speaking. The count
+should end at `frames=1000 history=300/300`. A peak of 0 means digital
+silence. Repeated peaks near 32768 may indicate clipping. Ctrl+C stops
+early. The history is cleared on exit or a capture interruption.
+
+The default device is `hw:CARD=Array,DEV=0`. Use `--channel right` to test
+the second channel, or `--device default` for a configured ALSA route.
+Each run uses one `arecord` process from `alsa-utils`. Voice retries a lost
+stream twice and stops on a stalled read.
+
+`CaptureBuffer.feed()` converts interleaved 16 kHz stereo S16_LE reads into
+10 ms mono frames (160 samples, 320 bytes). Consume the iterator before
+calling `snapshot()` for up to three seconds in chronological order
+(300 frames, 96,000 bytes of PCM). There is no wake detection or networking.
+
+## M4.1 · WebRTC speech meter
+
+The foreground meter uses the same capture stream as M3. On the Mac,
+substitute your SSH alias, mount path and volume label. This copies only
+the test files to a fresh development folder. No Git operations are needed.
+
+```sh
+bash voice/stage-test.sh my-pi /mnt/data TestStore
+ssh -o ClearAllForwardings=yes my-pi
+```
+
+On the Pi, use the printed `cd` command. Run the tests and preview first.
+Only the final command opens the microphone.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+export UV_LINK_MODE=copy
+uv run --locked python -m pytest -q
+uv run --locked python meter.py --check-config
+uv run --locked python meter.py --seconds 20
+```
+
+Move around quietly first. Then speak twice with two seconds of quiet
+between phrases. A clean 20-second run reports 2,000 frames and zero gaps.
+
+- The bar shows RMS level in dBFS. `VAD` counts 10 ms frames WebRTC flags
+  as speech. `pass` counts frames that also cleared the level threshold.
+- `SPEECH` starts when 180 ms out of the last 230 ms qualify. The default
+  floor is −40 dBFS at WebRTC mode 3. The floor drops by 6 dB during speech
+  to keep softer syllables.
+- Short gaps show `PAUSE`. After 700 ms without qualifying speech, `END`
+  marks a completed stretch. Speech still active at timeout has no end event.
+
+Copy [voice.example.yaml](voice/voice.example.yaml) to `voice.local.yaml`
+beside `meter.py` to customize the ALSA input, VAD or ring colors. Keep
+`#RRGGBB` values quoted. Use `--config PATH` for another file. Try
+`--start-ms 250` to reject longer movement sounds or `--min-dbfs -46` for
+quieter speech. These flags last one run. The terminal previews the palette.
+`meter.py` leaves the physical ring, wake phrase and follow-up inactive.
+
+The meter and its locked dependencies are development tools. Production
+releases keep their existing offline install and Voice remains disabled.
+
+## M4.2a · Train “Hey Venus”
+
+Upload just [hey_venus.ipynb](voice/training/hey_venus.ipynb) to
+[Google Colab](https://colab.research.google.com/). Choose a GPU if available.
+Leave **FULL** unchecked and run all cells. Listen to the three previews.
+After **SMOKE PASS**, check **FULL** and run steps 5–7 in order.
+
+Save `hey_venus.zip` before the session ends. From `venus-app/` on the Mac,
+extract it into a fresh ignored directory for later Pi testing.
+
+```sh
+mkdir -p voice/models
+candidate=$(mktemp -d voice/models/hey_venus.XXXXXXXX)
+unzip -n ~/Downloads/hey_venus.zip -d "$candidate" && cat "$candidate/report.json"
+```
+
+Each test count shows triggers and total clips. Look for many target hits
+and few triggers on confusers or other sounds. Room accuracy is still unknown.
+The notebook trains a candidate only. Keep the ZIP and extracted files private.
+
+## M4.2b · Hey Venus confidence meter
+
+The foreground meter uses the same 10 ms mono stream as the speech meter.
+It checks every frame independently of the speech settings. No commands,
+LEDs, recordings or network traffic result from a wake.
+
+On the Mac, keep the selected `hey_venus.json` and `hey_venus.tflite` together
+in `voice/models/`. If choosing a new candidate, copy those two files from
+the extraction directory above and update `wake.sha256` and `wake.threshold`
+in `voice.example.yaml` from its report. The model path is relative to the YAML.
+Only `--wake` includes this pair in a fresh Pi test directory.
+
+```sh
+bash voice/stage-test.sh my-pi /mnt/data TestStore --wake
+ssh -o ClearAllForwardings=yes my-pi
+```
+
+Run the printed `cd` command on the Pi, then check the model with the mic off.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH" UV_LINK_MODE=copy
+uv run --locked python -m pytest -q
+uv run --locked python wake.py --check-config
+```
+
+When ready, open the mic for a bounded run. Ctrl+C stops early.
+
+```sh
+uv run --locked python wake.py --seconds 30
+```
+
+Say “Hey Venus” three times alone, then twice followed immediately by a
+request. Leave at least three seconds between attempts. Try a separate
+run with movement, “Venus” and “Hey Vanessa”. Aim for five wakes in the
+first run and zero in the second, with 3,000 frames and no gaps each.
+
+The meter shows the smoothed score, threshold and one-second peak (`1s`).
+A crossing above 0.95 prints `WAKE`. A new trigger needs another crossing
+after the two-second cooldown. Tune `wake.cooldown_ms` in YAML. For a
+one-run comparison with the original cutoff, append `--threshold 0.98`.
+The captured audio stays in RAM. The installed Voice service is unchanged.
+
+For missed wakes in a noisy room, run `uv run --locked python wake.py --compare`.
+This opens one stereo stream for 35 seconds. Leave the first five seconds for
+room noise. Say each prompted phrase once when it appears. Each channel has
+its own detector. Each row reports the highest wake score, average RMS level,
+full-scale sample count and wakes for that five-second window. Repeat from
+the same position in a quieter room. The comparison leaves the selected
+channel and cutoff unchanged. The example YAML selects the right channel
+for wake detection, speech metering and conversation capture. The standalone
+`main.py` capture test still needs `--channel right` to match.
+
+## M4.3 · Foreground conversation test
+
+Use the M4.2b transfer above with `--wake` to get a fresh Pi test folder.
+From that folder, run the tests and check the settings. Only the last
+command opens the microphone. Ctrl+C stops early.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH" UV_LINK_MODE=copy
+uv run --locked python -m pytest -q
+uv run --locked python session.py --check-config
+uv run --locked python session.py --seconds 40
+```
+
+1. Say “Hey Venus, turn the lights on” without pausing. Look for
+   `LISTENING → CAPTURING`. After 700 ms of quiet, the test reports
+   the audio duration and drops the captured bytes.
+2. Wait through `THINKING` (0.5 s) and `SPEAKING` (1 s). Both are silent
+   simulations. No calls go to Core, the speaker, LEDs or devices.
+3. At `FOLLOW_UP`, say “Turn them off” without the wake phrase. Each
+   completed reply opens another eight-second window. Once it expires,
+   ordinary speech should leave Venus in `IDLE`.
+4. Say “Hey Venus” alone. Expect `LISTENING`, then `IDLE` after five
+   seconds without speech. A clean 40-second run has 4,000 frames and zero gaps.
+
+For a quick limit test, run `uv run --locked python session.py --seconds 15 --max-speech-seconds 3 --follow-up-seconds 0`.
+Wake Venus and talk continuously for four seconds. Expect `IDLE` with
+`capture limit` and no reply. A new wake and short request should return
+directly to idle after the mock reply.
+
+Tune `conversation` in `voice.local.yaml` beside the example. The 20-second
+cap includes the speech onset window, up to 300 ms of extra history and
+trailing silence. Pre-roll can include the tail of “Hey Venus”. Only audio
+after detection votes for speech. A capture gap drops the turn and requires
+a fresh wake. Set `follow_up_seconds` to zero to require a wake every time.
+
+## M4.3a · Collect real wake phrase examples
+
+Follow the [V2 collection guide](voice/training/v2/README.md) to stage the
+collector with `--training`. You can save and stop after any take, move the Pi
+and resume a partially completed category. The tool never uploads recordings.
+
+## M4.4 · ReSpeaker ring
+
+Use the M4.2b `--wake` transfer for a fresh Pi folder. It includes V1 and
+leaves the V2 recordings alone. In that folder, check the ring with the mic off.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH" UV_LINK_MODE=copy
+uv run --locked python -m pytest -q
+uv run --locked python ring.py --probe
+uv run --locked python ring.py --demo
+```
+
+The probe only reads. The demo shows each `ring.colors` entry for two seconds.
+Compare the LEDs with the terminal. It checks the settings reported by the
+array, including restoration of the original effect and color. Red and amber
+are previews only. The demo doesn't mute the microphone or simulate a fault.
+
+Exit the collector before opening the mic. Run one ring test at a time.
+
+```sh
+uv run --locked python session.py --seconds 40 --ring
+```
+
+Say “Hey Venus”, pause briefly, then ask a question. Expect blue on wake,
+deeper blue during speech, then purple and green breathing effects for the
+silent mock reply. Light blue means you have eight seconds to speak again.
+Try one follow-up, then let the window expire. The ring should go dark at
+idle. Test normal exit or Ctrl+C and look for `Previous LED settings restored`.
+Without `--ring`, the session stays terminal-only.
+
+Thinking and speaking share one smooth brightness cycle. Voice blends the
+colors over 150 ms and sends up to 50 RGB updates per second while fading.
+To slow the cycle down, copy `voice.example.yaml` to `voice.local.yaml` in
+the test folder and raise `ring.breath_ms` from 1500 to 2400. Raise
+`ring.breath_min_percent` from 20 to 35 for a gentler dip, or use 100
+for steady brightness. Run `ring.py --demo` again to preview the change.
+
+The [ReSpeaker USB commands](https://github.com/respeaker/reSpeaker_XVF3800_USB_4MIC_ARRAY/blob/master/python_control/xvf_host.py)
+used here are limited to `LED_EFFECT` and `LED_COLOR` on one `2886:001a` array.
+If the probe fails, check `lsusb -d 2886:001a` and the permissions on the
+USB path printed by the tool. Keep Python unprivileged. A startup failure
+stops before capture. During capture a failed LED update leaves the terminal
+running. Unplugging the array can prevent restoration.
 
 ## Pi foreground smoke test
 
