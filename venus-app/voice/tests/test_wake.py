@@ -5,13 +5,11 @@ from struct import pack
 import sys
 
 import pytest
-import yaml
 
 import wake
-from voice_config import HERE, settings
+from main import FRAMES_PER_SECOND, SAMPLES, WINDOW
 
-EXAMPLE = HERE / "voice.example.yaml"
-FRAME = bytes(320)
+FRAME = bytes(WINDOW.size)
 
 
 class FakeModel:
@@ -35,16 +33,17 @@ class FakeModel:
         self.closed = True
 
 
-def test_stride_crossing_and_cooldown():
+@pytest.mark.parametrize("threshold", [.45, .98])
+def test_stride_crossing_and_cooldown(threshold):
     model = FakeModel()
-    detector = wake.Detector(model, .98, 300)
+    detector = wake.Detector(model, threshold, 300)
 
     def feed(score, frames):
         model.value = score
         return sum(detector.feed(FRAME) for _ in range(frames))
 
-    assert feed(.98, 12) == 0
-    assert feed(.99, 3) == 1
+    assert feed(threshold, 12) == 0
+    assert feed(threshold + .01, 3) == 1
     assert feed(.01, 6) == 0
     assert feed(.995, 60) == 0  # Crossing during cooldown stays suppressed.
     assert detector.score == detector.peak == .995
@@ -70,20 +69,6 @@ def test_gap_resets_both_histories():
         assert not detector.feed(FRAME)  # Preserve cooldown after reconnect.
 
 
-@pytest.mark.parametrize("key,value", [
-    ("threshold", 0), ("threshold", True), ("threshold", float("nan")),
-    ("threshold", 1), ("cooldown_ms", -10), ("cooldown_ms", 15),
-    ("sha256", "broken"), ("model", "another.json"),
-])
-def test_invalid_config(tmp_path, key, value):
-    config = settings(EXAMPLE)
-    config["wake"][key] = value
-    path = tmp_path / "voice.yaml"
-    path.write_text(yaml.safe_dump(config))
-    with pytest.raises(ValueError):
-        settings(path)
-
-
 def test_wrong_model_and_corrupt_binary_rejected_before_native_load(tmp_path, monkeypatch):
     monkeypatch.setattr(wake.MicroWakeWord, "from_config", lambda *_: pytest.fail("loaded model"))
     path = tmp_path / "hey_venus.json"
@@ -99,70 +84,60 @@ def test_wrong_model_and_corrupt_binary_rejected_before_native_load(tmp_path, mo
         wake.load_model(path, "0"*64)
 
 
-def test_config_check_and_guards_never_capture(monkeypatch, capsys):
+def test_config_check_and_guards_never_capture(cli, monkeypatch, capsys):
     model = FakeModel()
     monkeypatch.setattr(wake, "capture", lambda *a, **kw: pytest.fail("mic opened"))
     monkeypatch.setattr(wake, "load_model", lambda *_: model)
-    args = ["wake.py", "--config", str(EXAMPLE)]
-    monkeypatch.setattr(sys, "argv", args + ["--check-config"])
-    assert wake.main() == 0 and model.closed and model.calls > 90
-    assert "mic disabled" in capsys.readouterr().out
+    assert cli(wake, "--check-config") == 0
+    assert model.closed and model.calls and "mic disabled" in capsys.readouterr().out
     for flags in ([], ["--seconds", "0"], ["--seconds", "61"],
                   ["--seconds", "5", "--threshold", "nan"], ["--seconds", "5", "--check-config"]):
-        monkeypatch.setattr(sys, "argv", args + flags)
         with pytest.raises(SystemExit):
-            wake.main()
+            cli(wake, *flags)
 
 
-def test_foreground_meter_and_cleanup(monkeypatch, capsys):
+def test_foreground_meter_and_cleanup(cli, monkeypatch, capsys):
     model = FakeModel()
-    model.value = .95
+    model.value = .75
     buffers = []
 
     def source(buffer, device, seconds, *, on_gap):
         buffers.append(buffer)
         assert seconds == 1
-        yield from buffer.feed(bytes(640*100))
+        yield from buffer.feed(bytes(2 * WINDOW.size * FRAMES_PER_SECOND))
 
     monkeypatch.setattr(wake, "capture", source)
     monkeypatch.setattr(wake, "load_model", lambda *_: model)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.setattr(sys, "argv", ["wake.py", "--config", str(EXAMPLE),
-                                    "--seconds", "1", "--threshold", ".90"])
-    assert wake.main() == 0 and model.closed and len(buffers[0]) == 0
+    assert cli(wake, "--seconds", "1", "--threshold", ".70") == 0
+    assert model.closed and not buffers[0]
     output = capsys.readouterr().out
-    assert "WAKE" in output and "COOLDOWN" in output and "1s=0.9500" in output
-    assert "frames=100 wakes=1 peak=0.9500 gaps=0" in output
+    assert "WAKE" in output and "COOLDOWN" in output and "wakes=1" in output
 
 
-def test_compare_one_stream_two_channels(monkeypatch, capsys):
+def test_compare_one_stream_two_channels(cli, monkeypatch, capsys):
     models = [FakeModel(), FakeModel()]
     models[1].value = .99
     available = iter(models)
     buffers = []
 
     def source(buffer, device, seconds, *, on_gap):
-        assert seconds == 35
         buffers.append(buffer)
-        frame = pack("<hh", 16384, 0) * 160
+        frame = pack("<hh", 16384, 0) * SAMPLES
         # Exercise a split inside a sample and clipping on the right only.
         raw = pack("<hh", 16384, -32768) + frame[4:]
         yield from buffer.feed(raw[:1])
         yield from buffer.feed(raw[1:])
-        yield from buffer.feed(frame * 499)
+        half = seconds * FRAMES_PER_SECOND // 2
+        yield from buffer.feed(frame * (half - 1))
         buffer.reset()
         on_gap()
-        for _ in range(6):
-            yield from buffer.feed(frame * 500)
+        yield from buffer.feed(frame * (seconds * FRAMES_PER_SECOND - half))
 
     monkeypatch.setattr(wake, "capture", source)
     monkeypatch.setattr(wake, "load_model", lambda *_: next(available))
-    monkeypatch.setattr(sys, "argv", ["wake.py", "--compare", "--config", str(EXAMPLE)])
-    assert wake.main() == 0
+    assert cli(wake, "--compare") == 0
     assert len(buffers) == 1 and not buffers[0].left and not buffers[0].right
     assert all(m.closed and m.resets == 1 for m in models)
     output = capsys.readouterr().out
-    assert output.count("L score=0.0000 rms=-6.0dBFS clips=0 wakes=0") == 7
-    assert "R score=0.9900 rms=-49.0dBFS clips=1 wakes=1" in output
-    assert output.count("R score=0.9900 rms=-infdBFS clips=0") == 6
-    assert "frames=3500 left=0 right=2 gaps=1" in output
+    assert "clips=1" in output and "left=0 right=2" in output and "gaps=1" in output

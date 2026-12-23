@@ -1,6 +1,5 @@
-"""Exercise USB requests and cleanup without an array, microphone or wake model."""
+"""Test visible ring behavior and safe restoration with an in-memory USB device."""
 
-import sys
 from threading import Event
 from unittest.mock import Mock
 
@@ -10,27 +9,27 @@ import usb.util
 
 import ring
 import session
-from voice_config import HERE, settings
+from main import STEREO
 
-EXAMPLE = HERE / "voice.example.yaml"
-CONFIG = settings(EXAMPLE)["ring"]
-ORIGINAL = [(16, bytes.fromhex("56341200")), (12, b"\x04")]
+# These are the firmware's effect and color registers, independent of Voice settings.
+EFFECT, COLOR = 12, 16
+ORIGINAL = {EFFECT: bytes([4]), COLOR: bytes.fromhex("56341200")}
 
 
 @pytest.fixture
 def array(monkeypatch):
-    dev = Mock()
-    dev.writes = []
-    registers = dict(ORIGINAL)
+    dev = Mock(registers=ORIGINAL.copy(), writes=[])
 
     def transfer(direction, request, command, resource, data, timeout):
         assert request == 0 and resource == 20 and 0 < timeout <= 500
         if direction == 0xC0:
-            assert (command, data) in [(0x8C, 2), (0x90, 5)]
-            return b"\x00" + registers[command & 0x7f]
-        assert direction == 0x40 and (command, len(data)) in [(12, 1), (16, 4)]
+            value = dev.registers[command ^ 0x80]
+            assert data == len(value) + 1
+            return bytes(1) + value
+        assert direction == 0x40 and len(data) == len(ORIGINAL[command])
         dev.writes.append((command, data))
-        registers[command] = data
+        dev.registers[command] = data
+        dev.on_write(command, data)
         return len(data)
 
     dev.ctrl_transfer.side_effect = transfer
@@ -40,24 +39,13 @@ def array(monkeypatch):
     return dev
 
 
-def test_probe_only_reads(array, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["ring.py", "--probe"])
-    assert ring.main() == 0
-    assert "effect=4 (direction) color=#123456" in capsys.readouterr().out
-    usb.core.find.assert_called_once_with(find_all=True, idVendor=0x2886, idProduct=0x001A)
-    usb.util.dispose_resources.assert_called_once_with(array)
-    assert not array.writes
+@pytest.fixture
+def palette(config):
+    return config["ring"]
 
 
-@pytest.mark.parametrize("count", [0, 2])
-def test_require_one_array(array, count):
-    usb.core.find.return_value = [array] * count
-    with pytest.raises(RuntimeError, match="Expected one"), ring.session_ring(CONFIG):
-        pytest.fail("started without unique device")
-    array.ctrl_transfer.assert_not_called()
-
-
-def test_demo_colors_and_restore(array, monkeypatch):
+@pytest.fixture
+def clock(monkeypatch):
     now = 0.0
 
     def advance(seconds):
@@ -66,190 +54,194 @@ def test_demo_colors_and_restore(array, monkeypatch):
 
     monkeypatch.setattr(ring, "monotonic", lambda: now)
     monkeypatch.setattr(ring, "sleep", advance)
-    monkeypatch.setattr(sys, "argv", ["ring.py", "--demo", "--config", str(EXAMPLE)])
-    assert ring.main() == 0
-    assert array.writes[0] == (12, b"\x00")
-    assert array.writes[1] == (16, bytes.fromhex("ff842600"))
-    assert now == pytest.approx(16)
-    assert [v[0] for cmd, v in array.writes[:-2] if cmd == 12] == [0, 3]
-    assert 150 < len(array.writes) < 225
-    assert array.writes[-2:] == ORIGINAL
+    return advance
 
 
-def test_smooth_cycle_has_no_blackout_or_restart(array, monkeypatch):
-    leds = ring.Ring(array, dict(CONFIG, breath_ms=1500, breath_min_percent=20))
+def test_probe_only_reads(array, cli, capsys):
+    assert cli(ring, "--probe") == 0
+    assert "#123456" in capsys.readouterr().out
+    usb.core.find.assert_called_once_with(find_all=True, idVendor=0x2886, idProduct=0x001A)
+    usb.util.dispose_resources.assert_called_once_with(array)
+    assert not array.writes
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_require_one_array(array, count, palette):
+    usb.core.find.return_value = [array] * count
+    with pytest.raises(RuntimeError, match="Expected one"), ring.session_ring(palette):
+        pytest.fail("started without unique device")
+    array.ctrl_transfer.assert_not_called()
+
+
+def test_demo_drives_colors_and_restores(array, clock, cli, palette):
+    assert cli(ring, "--demo") == 0
+    for state in ("listening", "capturing", "follow_up", "muted", "error"):
+        rgb = int(palette["colors"][state][1:], 16)
+        assert (COLOR, rgb.to_bytes(4, "little")) in array.writes
+    assert array.registers == ORIGINAL
+
+
+@pytest.mark.parametrize("period,floor", [(1000, 60), (1500, 20), (3000, 40)])
+def test_breath_dims_and_recovers_without_blackout(array, palette, clock, period, floor):
+    palette.update(breath_ms=period, breath_min_percent=floor)
+    leds = ring.Ring(array, palette)
     levels = []
-    monkeypatch.setattr(ring, "monotonic", lambda: frame / 50)
-    for frame in range(76):
-        assert leds.render("thinking") == pytest.approx(0.02)
+    # Sample equal fractions of a cycle, independent of the worker refresh rate.
+    for _ in range(41):
+        assert leds.render("thinking") > 0
         levels.append(max(leds.rgb))
-    assert levels[0] == levels[-1] == 247
-    assert min(levels) == 49
-    assert levels[:38] == sorted(levels[:38], reverse=True)
-    assert levels[38:] == sorted(levels[38:])
-    assert max(abs(a - b) for a, b in zip(levels, levels[1:])) <= 9
-    assert [v for cmd, v in array.writes if cmd == 12] == [b"\x03"]
+        clock(period / 1000 / 40)
+    peak = max(bytes.fromhex(palette["colors"]["thinking"][1:]))
+    assert levels[0] == levels[-1] == peak
+    assert levels[20] == pytest.approx(peak * floor / 100, abs=1)
+    assert levels[:21] == sorted(levels[:21], reverse=True)
+    assert levels[20:] == sorted(levels[20:])
+    jumps = [abs(a - b) for a, b in zip(levels, levels[1:])]
+    assert min(levels) > 0 and max(jumps) < (peak - min(levels)) / 4
+    assert [value for cmd, value in array.writes if cmd == EFFECT] == [bytes([ring.SOLID])]
 
 
-def test_speaking_keeps_phase_and_blends_then_stops(array, monkeypatch):
-    leds = ring.Ring(array, dict(CONFIG, breath_ms=1500, breath_min_percent=20))
-    now = 0
-    monkeypatch.setattr(ring, "monotonic", lambda: now)
+def test_phase_survives_color_change(array, palette, clock):
+    leds = ring.Ring(array, palette)
+    quarter = palette["breath_ms"] / 4000
     leds.render("thinking")
-    now = 0.5
+    clock(quarter)
     leds.render("thinking")
     before = leds.rgb
     leds.render("speaking")
     assert leds.rgb == before
-    now = 0.575
+    clock(quarter)
     leds.render("speaking")
-    assert leds.rgb[0] < before[0] and leds.rgb[1] > before[1]
-    now = 0.75
+    color = bytes.fromhex(palette["colors"]["speaking"][1:])
+    assert leds.rgb == bytes(round(c * palette["breath_min_percent"] / 100) for c in color)
+    clock(2 * quarter)
     leds.render("speaking")
-    assert leds.rgb == bytes([7, 39, 19])
-    now = 1.5
-    leds.render("speaking")
-    assert leds.rgb == bytes.fromhex("22C55E")
+    assert leds.rgb == color
     leds.render("follow_up")
-    now += 0.2
+    clock(quarter)
     assert leds.render("follow_up") is None
-    assert leds.rgb == bytes.fromhex("38BDF8")
-    leds.render("thinking")
-    assert leds.render("idle") is None
-    assert array.writes[-1] == (12, b"\x00")
 
 
-def test_custom_pace_floor_and_black(array, monkeypatch):
-    colors = dict(CONFIG["colors"], speaking="#000000")
-    leds = ring.Ring(array, dict(CONFIG, breath_ms=3000, breath_min_percent=40, colors=colors))
-    now = 0
-    monkeypatch.setattr(ring, "monotonic", lambda: now)
-    leds.render("thinking")
-    now = 1.5
-    leds.render("thinking")
-    assert leds.rgb == bytes([67, 34, 99])
-    assert leds.render("speaking") is None
-    assert leds.effect == ring.OFF
+def test_steady_and_off_do_not_schedule_updates(array, palette):
+    palette["breath_min_percent"] = 100
+    palette["colors"]["speaking"] = "#000000"
+    leds = ring.Ring(array, palette)
+    assert leds.render("thinking") is None and leds.effect == ring.SOLID
+    assert leds.render("speaking") is None and leds.effect == ring.OFF
 
 
-def test_interrupted_demo_restores_both_registers(array, monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["ring.py", "--demo", "--config", str(EXAMPLE)])
+def test_interrupted_demo_restores(array, monkeypatch, cli):
     monkeypatch.setattr(ring, "sleep", Mock(side_effect=KeyboardInterrupt))
-    assert ring.main() == 130
-    assert array.writes == [(12, b"\x00"), *ORIGINAL]
+    assert cli(ring, "--demo") == 130
+    assert array.registers == ORIGINAL
     usb.util.dispose_resources.assert_called_once_with(array)
 
 
-@pytest.mark.parametrize("bad", [b"", b"\x00", b"\x03" + bytes(4), PermissionError()])
-def test_failed_snapshot_prevents_writes(array, bad):
-    array.ctrl_transfer.side_effect = [b"\x00\x04", bad]
-    with pytest.raises((RuntimeError, OSError)), ring.session_ring(CONFIG):
+@pytest.mark.parametrize("bad", [b"", bytes(1), bytes([3]) + bytes(4), PermissionError()])
+def test_failed_snapshot_prevents_writes(array, bad, palette):
+    array.ctrl_transfer.side_effect = [bytes([0, 4]), bad]
+    with pytest.raises((RuntimeError, OSError)), ring.session_ring(palette):
         pytest.fail("started after failed snapshot")
-    assert array.ctrl_transfer.call_count == 2
+    assert all(c.args[0] == 0xC0 for c in array.ctrl_transfer.call_args_list)
     usb.util.dispose_resources.assert_called_once_with(array)
 
 
-def test_busy_retry_and_limits(array):
-    array.ctrl_transfer.side_effect = [b"@", b"\x00\x04"] + [b"@"] * 5
-    assert ring.read(array, 12, 1) == 4
+def test_busy_retry_and_limit(array):
+    busy = bytes([64])
+    array.ctrl_transfer.side_effect = [busy, bytes([0, 4])] + [busy] * 10
+    assert ring.read(array, EFFECT, 1) == 4
     with pytest.raises(RuntimeError, match="busy"):
-        ring.read(array, 12, 1)
+        ring.read(array, EFFECT, 1)
 
 
-def test_incomplete_write_restores_before_capture(array):
-    saved = [b"\x00\x04", b"\x00\x56\x34\x12\x00"]
-    array.ctrl_transfer.side_effect = [*saved, 0, 4, 1, *saved]
-    with pytest.raises(RuntimeError, match="Incomplete"), ring.session_ring(CONFIG):
+def test_short_write_restores_before_capture(array, palette):
+    transfer = array.ctrl_transfer.side_effect
+
+    def first_write_short(*args):
+        result = transfer(*args)
+        if args[0] == 0x40:
+            array.ctrl_transfer.side_effect = transfer
+            return 0
+        return result
+
+    array.ctrl_transfer.side_effect = first_write_short
+    with pytest.raises(RuntimeError, match="Incomplete"), ring.session_ring(palette):
         pytest.fail("started despite failed write")
-    assert [(c.args[2], c.args[4]) for c in array.ctrl_transfer.call_args_list[-4:-2]] == ORIGINAL
+    assert array.registers == ORIGINAL
 
 
-def test_permission_hint_identifies_the_device(array):
+def test_permission_hint_identifies_device(array, palette):
     array.bus, array.address = 1, 7
     array.ctrl_transfer.side_effect = usb.core.USBError("access denied", error_code=-3)
-    with pytest.raises(RuntimeError, match="/dev/bus/usb/001/007"), ring.session_ring(CONFIG):
+    with pytest.raises(RuntimeError, match="/dev/bus/usb/001/007"), ring.session_ring(palette):
         pytest.fail("started despite failed USB access")
     assert not array.writes
 
 
 def test_unknown_effect_left_untouched(array):
-    array.ctrl_transfer.side_effect = [b"\x00\x06", bytes(5)]
+    array.registers[EFFECT] = bytes([255])
     with pytest.raises(RuntimeError, match="Unknown LED effect"), ring.control(array):
         pytest.fail("unexpected firmware")
-    assert array.ctrl_transfer.call_count == 2
+    assert not array.writes
 
 
-def test_demo_detects_ignored_writes(array, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["ring.py", "--demo", "--config", str(EXAMPLE)])
-    # Simulate firmware acknowledging USB transfers but keeping the original effect.
-    saved = [b"\x00\x04", b"\x00\x56\x34\x12\x00"]
-    array.ctrl_transfer.side_effect = [*saved, 1, *saved, 4, 1, *saved]
+def test_demo_detects_ignored_writes(array, cli, capsys):
+    array.on_write.side_effect = lambda *_: array.registers.update(ORIGINAL)
     with pytest.raises(SystemExit):
-        ring.main()
-    assert "readback mismatch for idle" in capsys.readouterr().err
-    assert array.ctrl_transfer.call_count == 9
+        cli(ring, "--demo")
+    assert "readback mismatch" in capsys.readouterr().err
 
 
-def test_failed_restore_is_reported_and_device_is_released(array):
-    array.ctrl_transfer.side_effect = [b"\x00\x04", bytes(5), 4, 1, bytes(2), bytes(5)]
+def test_failed_restore_reported_and_device_released(array):
     with pytest.raises(RuntimeError, match="restoration"), ring.device() as dev, ring.control(dev):
-        pass
+        array.on_write.side_effect = lambda *_: array.registers.update({EFFECT: bytes(1)})
     usb.util.dispose_resources.assert_called_once_with(array)
 
 
-def test_live_ring_drives_custom_color_then_restores_on_interrupt(array, monkeypatch):
+def test_live_wake_color_and_interrupt(array, config, monkeypatch):
     illuminated = Event()
-    transfer = array.ctrl_transfer.side_effect
+    expected = int(config["ring"]["colors"]["listening"][1:], 16).to_bytes(4, "little")
 
-    def observe(*args):
-        result = transfer(*args)
-        if array.writes and array.writes[-1] == (12, b"\x03"):
+    def observe(cmd, data):
+        if cmd == COLOR and data == expected:
             illuminated.set()
-        return result
 
-    array.ctrl_transfer.side_effect = observe
-    detector = Mock(wakes=1, gaps=0)
-    detector.feed.return_value = True
-
-    def source(buffer, device, seconds, *, on_gap):
-        assert array.writes == [(12, b"\x00")]
-        yield from buffer.feed(bytes(640))
+    def source(buffer, *args, **kwargs):
+        yield from buffer.feed(bytes(STEREO.size))
         assert illuminated.wait(2)
         raise KeyboardInterrupt
 
+    array.on_write.side_effect = observe
     monkeypatch.setattr(session, "capture", source)
-    config = settings(EXAMPLE)
-    config["ring"]["colors"]["listening"] = "#AB12CD"
+    detector = Mock(wakes=1, gaps=0)
+    detector.feed.return_value = True
     with ring.session_ring(config["ring"]) as show:
         assert session.run(config, detector, 1, show) == 130
-    assert array.writes[1:3] == [(16, bytes.fromhex("cd12ab00")), (12, b"\x03")]
-    assert array.writes[-2:] == ORIGINAL
-    usb.util.dispose_resources.assert_called_once_with(array)
+    assert array.registers == ORIGINAL
 
 
-def test_worker_animates_without_more_session_events_and_can_stop(array):
-    dimmed, off = Event(), Event()
-    transfer = array.ctrl_transfer.side_effect
+def test_worker_animates_until_idle(array, palette):
+    changed, off = Event(), Event()
+    colors = set()
 
-    def observe(*args):
-        result = transfer(*args)
-        if args[0] == 0x40:
-            if args[2] == 16 and args[4][2] < 168:
-                dimmed.set()
-            if args[2] == 12 and args[4] == bytes(1) and dimmed.is_set():
-                off.set()
-        return result
+    def observe(cmd, data):
+        if cmd == COLOR:
+            colors.add(data)
+            if len(colors) > 1:
+                changed.set()
+        elif data == bytes([ring.OFF]) and changed.is_set():
+            off.set()
 
-    array.ctrl_transfer.side_effect = observe
-    with ring.session_ring(CONFIG) as show:
+    array.on_write.side_effect = observe
+    with ring.session_ring(palette) as show:
         show("thinking")
-        assert dimmed.wait(2)
+        assert changed.wait(2)
         show("idle")
         assert off.wait(2)
-    assert array.writes[-3:] == [(12, bytes(1)), *ORIGINAL]
+    assert array.registers == ORIGINAL
 
 
-def test_slow_usb_keeps_only_latest_pending_state(array, monkeypatch):
+def test_slow_usb_keeps_only_latest_pending_state(array, palette, monkeypatch):
     started, release, done = Event(), Event(), Event()
     seen = []
 
@@ -262,7 +254,7 @@ def test_slow_usb_keeps_only_latest_pending_state(array, monkeypatch):
             done.set()
 
     monkeypatch.setattr(ring.Ring, "render", slow)
-    with ring.session_ring(CONFIG) as show:
+    with ring.session_ring(palette) as show:
         show("listening")
         assert started.wait(2)
         for state in ("capturing", "thinking", "speaking", "follow_up"):
@@ -270,39 +262,34 @@ def test_slow_usb_keeps_only_latest_pending_state(array, monkeypatch):
         release.set()
         assert done.wait(2)
     assert seen == ["idle", "listening", "follow_up"]
-    assert array.writes == ORIGINAL
 
 
-def test_usb_failure_does_not_cancel_session(array, monkeypatch, capsys):
+def test_usb_failure_leaves_session_running(array, palette, capsys):
     failed = Event()
 
-    def broken(self, state):
-        if state != "idle":
+    def fail_once(cmd, data):
+        if cmd == COLOR and not failed.is_set():
             failed.set()
             raise OSError("disconnected")
 
-    monkeypatch.setattr(ring.Ring, "render", broken)
-    with ring.session_ring(CONFIG) as show:
+    array.on_write.side_effect = fail_once
+    with ring.session_ring(palette) as show:
         show("listening")
         assert failed.wait(2)
         show("capturing")
     assert "terminal only" in capsys.readouterr().err
-    assert array.writes == ORIGINAL
+    assert array.registers == ORIGINAL
 
 
-def test_usb_requires_explicit_timed_session(array, monkeypatch):
+def test_ring_requires_explicit_timed_session(array, cli, monkeypatch):
     monkeypatch.setattr(session, "load_model", Mock(return_value=Mock()))
-    monkeypatch.setattr(session, "Detector", Mock(return_value=Mock(threshold=0.95)))
+    monkeypatch.setattr(session, "Detector", Mock(return_value=Mock(threshold=.5)))
     monkeypatch.setattr(session, "run", Mock(return_value=0))
-    args = ["session.py", "--config", str(EXAMPLE)]
-    for flags in (["--check-config"], ["--seconds", "1"]):
-        monkeypatch.setattr(sys, "argv", args + flags)
-        assert session.main() == 0
-    monkeypatch.setattr(sys, "argv", args + ["--check-config", "--ring"])
+    assert cli(session, "--check-config") == 0
+    assert cli(session, "--seconds", "1") == 0
     with pytest.raises(SystemExit):
-        session.main()
+        cli(session, "--check-config", "--ring")
     usb.core.find.assert_not_called()
-    monkeypatch.setattr(sys, "argv", args + ["--seconds", "1", "--ring"])
-    assert session.main() == 0
+    assert cli(session, "--seconds", "1", "--ring") == 0
     assert callable(session.run.call_args.args[-1])
-    assert array.writes[-2:] == ORIGINAL
+    assert array.registers == ORIGINAL

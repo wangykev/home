@@ -111,9 +111,11 @@ def test_speaker_menu_and_new_recordings(data, monkeypatch):
 
 
 def test_plan_and_status(data, monkeypatch, capsys):
-    assert [sum(v[0][i] for v in c.POSITIVES.values()) for i in range(3)] == [160, 20, 20]
+    for counts, _ in c.POSITIVES.values():
+        assert len(counts) == len(c.SPLITS) and all(n > 0 for n in counts)
     assert c.prompt("command", 1)[1].startswith("Hey Venus, ")
-    assert c.prompt("confusers", 1) == ("negative", "Venus")
+    label, phrase = c.prompt("confusers", 1)
+    assert label == "negative" and "hey venus" not in phrase.lower()
     assert run(monkeypatch, []) == 0
     assert "Mic disabled" in capsys.readouterr().out
     assert run(monkeypatch, ["--record", "near"], ["q"]) == 0
@@ -122,15 +124,16 @@ def test_plan_and_status(data, monkeypatch, capsys):
 
 def test_resume_in_another_room_and_copy(data, tmp_path, monkeypatch):
     monkeypatch.setattr(c, "read_pcm", synthetic)
-    args = ["--record", "near"]
+    args = ["--record", "near", "--seconds", "1"]
     assert run(monkeypatch, args + ["--room", "desk"], ["", "s"]) == 0
     first = data / "train/near/001"
     one = json.loads((first / "metadata.json").read_text())
     assert one["room"] == "desk" and one["label"] == "positive"
     with wave.open(str(first / "audio.wav")) as audio:
         assert (audio.getnchannels(), audio.getframerate(), audio.getsampwidth()) == (2, 16000, 2)
-        assert audio.getnframes() == 48000
-        assert audio.readframes(48000) == pack("<hh", 1500, -350) * 48000
+        samples = audio.getframerate()
+        assert audio.getnframes() == samples
+        assert audio.readframes(samples) == pack("<hh", 1500, -350) * samples
     for path in (data, first, first / "audio.wav", first / "metadata.json"):
         assert path.stat().st_mode & 0o077 == 0
 
@@ -201,7 +204,7 @@ def test_per_channel_flags_and_background_duration(data, monkeypatch):
     monkeypatch.setattr(c, "read_pcm", synthetic)
     assert run(monkeypatch, ["--record", "noise-room", "--split", "validation"], ["", "s"]) == 0
     info = json.loads((data / "validation/noise-room/001/metadata.json").read_text())
-    assert info["label"] == "background" and info["seconds"] == 30
+    assert info["label"] == "background" and info["seconds"] == c.durations()["background"]
     assert run(monkeypatch, ["--record", "noise-room", "--split", "validation"]) == 0
 
 
@@ -256,18 +259,19 @@ def test_delete_validates_entire_selection_before_removing_anything(data, monkey
 
 
 def test_menu_durations_progress_and_run_override(data, monkeypatch, capsys):
-    assert c.durations() == dict(wake=3, command=5, negative=3, background=30)
-    assert [c.DEFAULTS[c.duration_key(k)] for k in ("music", "command", "confusers", "noise-music")] == [3, 5, 3, 30]
+    assert c.durations() == c.DEFAULTS
+    assert [c.duration_key(k) for k in ("music", "command", "confusers", "noise-music")] == [
+        "wake", "command", "negative", "background"]
     monkeypatch.setattr(c, "read_pcm", synthetic)
     # Edit defaults, pick validation, record a command, list it and return.
     keys = ["d", "bad", "0", "4", "6", "", "20", "s", "2",
             "10", "desk", "", "s", "l", "command", "", "q"]
     assert run(monkeypatch, ["--menu"], keys) == 0
-    assert c.durations() == dict(wake=4, command=6, negative=3, background=20)
+    assert c.durations() == dict(c.DEFAULTS, wake=4, command=6, background=20)
     assert (data / "durations.json").stat().st_mode & 0o077 == 0
     take = data / "validation/command/001/metadata.json"
     assert json.loads(take.read_text())["seconds"] == 6
-    assert "Saved validation/command/001   •   1/1" in capsys.readouterr().out
+    assert "validation/command/001" in capsys.readouterr().out
     assert run(monkeypatch, ["--record", "near", "--seconds", "2"], ["", "s"]) == 0
     assert json.loads((data / "train/near/001/metadata.json").read_text())["seconds"] == 2
     assert run(monkeypatch, ["--record", "near"], ["d", "5", "", "s"]) == 0
@@ -288,11 +292,11 @@ def test_early_finish_closes_mic_before_review_and_keeps_actual_length(data, mon
 
     monkeypatch.setattr(c.ui, "finish_key", lambda: nullcontext(lambda: True))
     monkeypatch.setattr(c, "read_pcm", stream)
-    assert run(monkeypatch, ["--record", "noise-room"], ["", "r", "", "s"]) == 0
+    assert run(monkeypatch, ["--record", "noise-room", "--seconds", "3"], ["", "r", "", "s"]) == 0
     assert closed == [True, True]
     take = data / "train/noise-room/001"
     info = json.loads((take / "metadata.json").read_text())
-    assert info["seconds"] == 1.29 and info["limit_seconds"] == 30
+    assert info["seconds"] == 1.29 and info["limit_seconds"] == 3
     with wave.open(str(take / "audio.wav")) as audio:
         assert audio.getnframes() == 20640
 

@@ -10,7 +10,7 @@ fi
 cd "$(dirname "$0")"
 # Explicit list includes uncommitted test files and excludes any local YAML.
 files=(main.py meter.py voice_config.py pyproject.toml uv.lock
-       voice.example.yaml tests/test_pcm.py tests/test_meter.py)
+       voice.example.yaml tests/conftest.py tests/test_config.py tests/test_pcm.py tests/test_meter.py)
 if [[ ${4:-} == --wake ]]; then
     files+=(wake.py tests/test_wake.py session.py tests/test_session.py
             ring.py tests/test_ring.py
