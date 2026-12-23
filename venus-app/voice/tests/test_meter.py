@@ -129,7 +129,7 @@ def test_old_ring_palette_uses_default_breath(tmp_path):
     config["ring"] = {"colors": config["ring"]["colors"]}
     path = tmp_path / "old.yaml"
     path.write_text(yaml.safe_dump(config))
-    assert meter.settings(path)["ring"] == meter.settings(EXAMPLE)["ring"]
+    assert meter.settings(path)["ring"] == dict(config["ring"], breath_ms=1500, breath_min_percent=20)
 
 
 def test_preview_and_duration_guard_do_not_capture(tmp_path, monkeypatch, capsys):

@@ -77,7 +77,7 @@ def test_demo_colors_and_restore(array, monkeypatch):
 
 
 def test_smooth_cycle_has_no_blackout_or_restart(array, monkeypatch):
-    leds = ring.Ring(array, CONFIG)
+    leds = ring.Ring(array, dict(CONFIG, breath_ms=1500, breath_min_percent=20))
     levels = []
     monkeypatch.setattr(ring, "monotonic", lambda: frame / 50)
     for frame in range(76):
@@ -92,7 +92,7 @@ def test_smooth_cycle_has_no_blackout_or_restart(array, monkeypatch):
 
 
 def test_speaking_keeps_phase_and_blends_then_stops(array, monkeypatch):
-    leds = ring.Ring(array, CONFIG)
+    leds = ring.Ring(array, dict(CONFIG, breath_ms=1500, breath_min_percent=20))
     now = 0
     monkeypatch.setattr(ring, "monotonic", lambda: now)
     leds.render("thinking")
