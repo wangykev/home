@@ -1,0 +1,18 @@
+# Copy to ${DATA_DIR}/zigbee2mqtt/ before the first start. Zigbee2MQTT then
+# rewrites its copy (network key, paired devices), so never commit that one.
+homeassistant:
+  enabled: true # paired devices show up in Home Assistant by themselves
+mqtt:
+  server: mqtt://mosquitto:1883 # login comes from .env
+serial: # these values are for the Home Assistant Connect ZBT-2
+  port: /dev/ttyACM0
+  adapter: ember
+  baudrate: 460800
+  rtscts: true
+frontend:
+  enabled: true
+  port: 8080
+advanced:
+  network_key: GENERATE
+  pan_id: GENERATE
+  ext_pan_id: GENERATE

@@ -1,0 +1,77 @@
+# DRAFT, not yet run on the Pi. The containers for the apartment.
+#
+# Written without seeing the containers already running there: compare it with
+# them first (see README.md), especially folders, ports and image versions.
+# Settings that differ per machine, and all passwords, are in .env.
+#
+# Venus Core isn't here: it runs directly on the Pi as a systemd service.
+
+name: home
+
+x-common: &common
+  restart: unless-stopped
+  logging: # so logs can't fill the drive
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  homeassistant:
+    <<: *common
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:${HA_VERSION:-stable}
+    # Directly on the Pi's network, so it can discover devices. It reaches the
+    # other containers at localhost and their port, not by container name.
+    network_mode: host
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ${HA_CONFIG_DIR}:/config
+
+  mosquitto: # the MQTT broker
+    <<: *common
+    container_name: mosquitto
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ${DATA_DIR}/mosquitto/config:/mosquitto/config
+      - ${DATA_DIR}/mosquitto/data:/mosquitto/data
+
+  zigbee2mqtt: # door sensor -> Zigbee dongle -> MQTT
+    <<: *common
+    container_name: zigbee2mqtt
+    image: ghcr.io/koenkk/zigbee2mqtt:2
+    depends_on: [mosquitto]
+    # The only container that gets the dongle. ZHA in Home Assistant must stay
+    # off: two programs can't share it.
+    devices:
+      - ${ZIGBEE_DONGLE}:/dev/ttyACM0
+    environment:
+      TZ: ${TZ}
+      ZIGBEE2MQTT_CONFIG_MQTT_USER: ${MQTT_USER}
+      ZIGBEE2MQTT_CONFIG_MQTT_PASSWORD: ${MQTT_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/zigbee2mqtt:/app/data
+      - /run/udev:/run/udev:ro
+    ports:
+      # Its web page has no password, so only the Pi itself can open it. From a
+      # laptop: ssh -L 8080:127.0.0.1:8080 <pi>, then http://localhost:8080
+      - "127.0.0.1:8080:8080"
+
+  companion: # drives the split-flap wall
+    <<: *common
+    container_name: splitflap-companion
+    # Built from our repo: the published image lacks our fixes to timed messages.
+    build: https://github.com/wangykev/Splitflap.git#${SPLITFLAP_REF:-main}:gateway/SplitFlapGatewayCompanion
+    image: splitflap-companion:local
+    ports:
+      - "8000:8000"
+    environment:
+      TZ: ${TZ}
+      GATEWAY_URL: ${GATEWAY_URL}
+      COMPANION_PUBLIC_URL: http://${PI_ADDRESS}:8000
+      COMPANION_MQTT_BROKER: mosquitto
+      COMPANION_MQTT_USER: ${MQTT_USER}
+      COMPANION_MQTT_PASSWORD: ${MQTT_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/companion:/data
