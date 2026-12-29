@@ -94,9 +94,18 @@ GET  /api/guests  -> {"count":2,"names":"Alex, Sam","guests":[...]}
 
 When the apartment door opens, Home Assistant (`homeassistant/packages/welcome.yaml`)
 asks this site who was let in during the last 10 minutes and hasn't been
-welcomed yet, and shows them on the wall for 2 minutes. `POST /api/arrivals`
-returns them and marks them welcomed; `GET` only looks. Both need the
-`HA_API_TOKEN`. The `text` it returns is already laid out for the wall's 3
+welcomed yet, and shows them on the wall for 2 minutes.
+
+- **Each check-in is welcomed once**, the first time the door opens after they
+  are let in. Someone who steps out and checks in again is welcomed again.
+- **While the door stays open**, Home Assistant keeps asking. Someone new joins
+  the welcome that is up: `WELCOME ALEX`, then `WELCOME ALEX & JAX`.
+- **After the door closes**, or once a welcome has left the wall, only new
+  people are shown.
+
+`POST /api/arrivals` marks them welcomed and returns what to show
+(`{"still_open": true}` while the door stays open); `GET` only looks. Both need
+the `HA_API_TOKEN`. The `text` it returns is already laid out for the wall's 3
 lines of 15; `src/wall.js` has the rules for long names and groups.
 
 ## Security model

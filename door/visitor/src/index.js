@@ -17,7 +17,8 @@
 //   POST /api/guests                   Home Assistant: {"action":"add","names":"Alex, Sam","hours":4}
 //                                      / {"action":"remove","name":"Alex"} / {"action":"clear"}
 //   GET  /api/arrivals                 Home Assistant: who was let in and not yet welcomed
-//   POST /api/arrivals                 the same, and marks them welcomed
+//   POST /api/arrivals                 marks them welcomed and says what the wall should show;
+//                                      {"still_open":true} adds them to the welcome already up
 //                                      (all need "Authorization: Bearer <HA_API_TOKEN>")
 //
 // Normally the visitor side can only send a notification: opening the door
@@ -122,7 +123,15 @@ async function route(request, env, ctx) {
       if (method === 'GET') return json(partyJson(await house(env).getParty()));
       if (method === 'POST') return partyApi(request, env, ctx);
     } else if (parts[1] === 'arrivals') {
-      if (method === 'GET' || method === 'POST') return json(arrivalsJson(await house(env).arrivals(method === 'POST')));
+      if (method === 'GET') {
+        const fresh = await house(env).newArrivals();
+        return json(arrivalsJson(fresh, fresh));
+      }
+      if (method === 'POST') {
+        const body = await request.json().catch(() => null);
+        const { fresh, shown } = await house(env).welcome(body?.still_open === true);
+        return json(arrivalsJson(fresh, shown));
+      }
     } else {
       if (method === 'GET') return json(guestsJson(await house(env).getGuests(), env));
       if (method === 'POST') return guestsApi(request, env);
@@ -519,9 +528,10 @@ function guestsJson(guests, env) {
   };
 }
 
-// `text` is laid out for the split-flap wall (wall.js).
-function arrivalsJson(names) {
-  return { count: names.length, names, text: names.length ? welcomeText(names) : '' };
+// count: how many are new. names and text: everyone the wall should show, with
+// text laid out for it (wall.js).
+function arrivalsJson(fresh, shown) {
+  return { count: fresh.length, names: shown, text: shown.length ? welcomeText(shown) : '' };
 }
 
 function partyJson(party) {

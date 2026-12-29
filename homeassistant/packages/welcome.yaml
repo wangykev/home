@@ -6,6 +6,10 @@
 # there is anyone, the wall shows "WELCOME ALEX" for 2 minutes. Residents coming
 # and going get nothing, because nobody is waiting to be welcomed.
 #
+# While the door stays open it asks again every 10 seconds, so if Jax is let in
+# right behind, the wall changes to "WELCOME ALEX & JAX" for 2 more minutes. The
+# site keeps track: each check-in is welcomed once.
+#
 # The Companion then puts back whatever was on the wall before. Starting an app
 # or sending a message ends the welcome early.
 #
@@ -19,12 +23,15 @@
 # rest_command.splitflap_welcome with text: "WELCOME ALEX".
 
 rest_command:
-  # Who to welcome. Marks them welcomed, so each guest is greeted once.
+  # Who to welcome. Marks them welcomed, so each guest is greeted once. With
+  # still_open, new guests are added to the welcome that is already up.
   door_claim_arrivals:
     url: !secret door_arrivals_url
     method: POST
     headers:
       Authorization: !secret door_api_auth
+    content_type: application/json
+    payload: '{"still_open": {{ still_open | bool | to_json }}}'
     timeout: 5
 
   # `seconds` is what makes the Companion go back to what was showing.
@@ -45,10 +52,22 @@ automation:
         from: "off" # so a sensor coming back online doesn't count as opening
         to: "on"
     actions:
-      - action: rest_command.door_claim_arrivals
-        response_variable: arrivals
-      - condition: template
-        value_template: "{{ arrivals.status == 200 and arrivals.content.count > 0 }}"
-      - action: rest_command.splitflap_welcome
-        data:
-          text: "{{ arrivals.content.text }}"
+      - repeat:
+          sequence:
+            - variables:
+                arrivals: {} # so a failed request can't reuse the last answer
+            - action: rest_command.door_claim_arrivals
+              continue_on_error: true # an internet hiccup: ask again in 10 s
+              data:
+                still_open: "{{ not repeat.first }}"
+              response_variable: arrivals
+            - if: "{{ arrivals.status == 200 and arrivals.content.count > 0 }}"
+              then:
+                - action: rest_command.splitflap_welcome
+                  continue_on_error: true
+                  data:
+                    text: "{{ arrivals.content.text }}"
+            # Ends early when the door closes.
+            - wait_template: "{{ not is_state(trigger.entity_id, 'on') }}"
+              timeout: 10
+          until: "{{ not is_state(trigger.entity_id, 'on') }}"
