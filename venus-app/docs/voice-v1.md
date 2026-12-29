@@ -1,81 +1,140 @@
-# Voice protocol v1 proposal
+# Voice protocol v1
 
-M0–M1 has no socket or microphone client. These examples describe a future
-connection. Each JSON line represents one WebSocket text message.
+M5 connects the foreground Voice test to development Core. Core counts and
+discards PCM. It never saves audio or calls a provider. Playback and device
+commands are still simulated locally.
 
-## Connection
+## Connect
 
-Voice initiates a persistent connection to `ws://127.0.0.1:18100/ws/voice`.
-Use a service credential in the upgrade's Authorization header, separate from
-browser authentication. Reject unauthorized upgrades. Keep development on
-loopback or inside an SSH tunnel. Require protected transport off-host.
+Voice connects to `ws://127.0.0.1:18100/ws/voice` directly or over the
+SSH reverse tunnel. Override the loopback URL with `VENUS_CORE_WS`. Core
+only registers the endpoint with a 64-character lowercase hex
+`VENUS_VOICE_TOKEN` (32 random bytes). Voice sends it as a Bearer credential
+in the Authorization header. One local connection, no browser Origin,
+redirects, proxies or compression. Keep credentials out of logs and Git.
 
-Voice sends the first message and waits for Core to accept the version.
+Each JSON line below is one WebSocket text message (max 4096 bytes).
+Voice sends hello first and waits for ready before starting capture.
 
 ```json
-{"type":"hello","version":1,"capabilities":["pcm","tts"],"muted":false,"available":true}
-{"type":"ready","version":1,"capabilities":["pcm","tts"]}
+{"type":"hello","version":1,"capabilities":["pcm"],"muted":false,"available":true}
+{"type":"ready","version":1,"capabilities":["pcm"]}
 ```
 
-Reject incompatible versions or missing PCM support and close. Use WebSocket
-ping/pong for liveness. While idle, send only heartbeats and state changes
-such as `{"type":"state","muted":true,"available":true}`. Send **zero audio**
-to Core or cloud providers while idle.
+Reject incompatible versions and missing PCM. Voice pings every three
+seconds. While idle send **zero audio**. State changes use
+`{"type":"state","muted":true,"available":true}`. Core cancels an active
+turn and blocks wakes while muted or unavailable. M5 has no hardware mute
+control. A future mute input must also stop capture, clear history and stop
+monitoring locally before reporting the state.
 
 ## One turn
 
-Voice generates a fresh opaque session ID per activation. Every turn control
-carries that ID. Example Voice → Core sequence before the first binary message
+Voice generates a fresh 32-character lowercase hex UUID for every wake
+and follow-up. Only one turn can be open. On wake send the first event.
+After speech confirmation send the second, with the same reason. A
+follow-up sends both at speech onset with reason `follow_up`.
 
 ```json
-{"type":"wake","session_id":"s1","reason":"wake_word"}
-{"type":"audio_start","session_id":"s1","reason":"wake_word","format":"S16_LE","rate_hz":16000,"channels":1}
+{"type":"wake","session_id":"0123456789abcdef0123456789abcdef","reason":"wake_word"}
+{"type":"audio_start","session_id":"0123456789abcdef0123456789abcdef","reason":"wake_word","format":"S16_LE","rate_hz":16000,"channels":1}
 ```
 
-- Voice captures interleaved stereo once and selects one configurable channel
-  for wake detection and speech capture. Keep up to 3 seconds of mono history
-  in RAM (96,000 bytes).
-  Include about 300 ms of pre-roll on activation. Keep networking and inference
-  outside the capture callback.
-- Send raw mono PCM in binary messages without WAV headers. Each 10 ms window
-  contains 160 signed little-endian samples (320 bytes). Group five windows
-  into 50 ms (1,600 bytes). Allow a shorter final message of whole samples.
-  See the [synthetic batch](../voice/tests/test_pcm.py).
-- After local end-of-speech (initially 700 ms of silence), send
-  `{"type":"audio_end","session_id":"s1"}`. Bound no-speech time and cap
-  capture at 20 seconds. Cancel on timeout. Ending upload leaves the turn
-  open for a reply.
-
-If both peers negotiated TTS, Core may send the following control, binary
-PCM using the same limits, then the second control.
+Voice selects one channel from the stereo capture. Its three-second RAM
+history stays local except for up to 300 ms of default pre-roll and the
+speech onset window. Stream raw PCM in binary messages as speech arrives.
+Each contains five 10 ms frames (1600 bytes). Only the last may be shorter,
+with a whole number of samples. Limit audio to 20 seconds (640000 bytes).
+After 700 ms of trailing silence by default, flush the tail and send
+audio_end. Core replies with done and the exact byte count. For example,
+after one full batch and a final 320 bytes the exchange ends with
 
 ```json
-{"type":"tts_start","session_id":"s1","format":"S16_LE","rate_hz":16000,"channels":1}
-{"type":"tts_end","session_id":"s1"}
+{"type":"audio_end","session_id":"0123456789abcdef0123456789abcdef"}
+{"type":"done","session_id":"0123456789abcdef0123456789abcdef","audio_bytes":1920}
 ```
 
-Voice adapts PCM to its playback route and sends
-`{"type":"playback_done","session_id":"s1"}` only after playback drains.
-Core sends `{"type":"done","session_id":"s1"}` to finish the turn, including
-when there is no speech reply.
+Voice requires the matching acknowledgement before the silent mock reply
+and follow-up. No TTS is negotiated in M5. A future TTS capability can add
+`tts_start`, binary PCM, `tts_end` and `playback_done` before `done`.
 
-## Cancellation and limits
+## M6.1 · Manual transcription
 
-- Allow one turn and one stream per direction. Serialize writes. Binary
-  messages belong to the open stream in their direction. Reject unexpected
-  binary data, odd byte counts, oversized messages and overlapping starts.
-- Either peer can send `{"type":"cancel","session_id":"s1","reason":"stop"}`.
-  Stop playback and outstanding provider work, discard queued audio and ignore
-  late replies. Drain and discard any in-flight cancelled stream data until
-  the next valid start. Never reuse the ID.
-- Bound queues and set read, write and turn deadlines. Cancel on command
-  overrun. Close on framing or synchronization errors. Disconnect cancels
-  the turn. Reconnect with capped exponential backoff and jitter, repeat the
-  handshake and never replay buffered commands.
-- Mute immediately cancels the turn and monitoring, clears history and
-  suppresses uploads. Report the state change even if already idle.
-- Keep diagnostics separate. A meter carries levels only. Live listening
-  requires explicit authorization, origin checks, a visible indicator and a
-  time limit. Stop on mute, disconnect or activation. Drop slow diagnostics.
-  Never route monitoring to STT or log audio, transcripts, tokens or provider
-  response bodies.
+The Mac trial adds `"speech":"whisper"` to both `hello` and `ready`.
+Core requires a local `whisper-cli` and a model at `VENUS_WHISPER_MODEL`.
+Without this handshake, a normal PCM connection stays count-only. Voice
+checks the handshake before opening the microphone.
+
+The trial sends one `wake` and `audio_start` with reason `manual`, using
+the same session ID and PCM format as above. No wake model or follow-up
+is involved. Only a complete `audio_end` can start recognition.
+Core pipes a mono WAV to the local recognizer. On success `done` also
+includes a `transcript` string. Voice checks the ID and byte count before
+displaying it. Recognition errors produce `cancel` with reason `no_speech`,
+`timeout` (25 seconds) or `recognition_failed`. Voice closes the socket
+after the result. Cancellation, mute or disconnect abandons the turn.
+Voice never replays a turn. On Mac, Core can fall back to CPU if the
+accelerated local process fails within the recognition deadline. Audio
+stays in bounded memory and Core logs counts only.
+
+### M6.1c · Automatic speech endpoint
+
+`--auto` uses the same Whisper handshake once per Enter press. Voice waits
+for confirmed speech before sending any turn events or PCM. It includes
+the onset window and configured pre-roll, flushes the last batch at the
+silence threshold, closes the mic and sends `audio_end`. Silence before
+onset closes the connection without a turn. The speech limit and capture
+failures cancel an active turn without transcribing a clipped command.
+
+## M6.2 · Foreground text conversations
+
+The foreground Core trial uses a private loopback listener, a random Voice
+token and a dedicated text handshake on `/ws/voice`. The trial accepts only
+JSON text frames (4096 bytes). Voice sends
+`{"type":"hello","version":1,"capabilities":["text"]}` and expects
+`{"type":"ready","version":1,"capabilities":["text"]}`. Idle time, wake
+detection, microphone audio and Whisper inference stay on the Pi.
+
+The three-second hello deadline ends at the text handshake. Once ready,
+each Voice ping or application message refreshes a 12-second read deadline.
+This allows a quiet wake window and a pending model request to outlast the
+handshake. Provider requests have their own 15-second timeout.
+
+```json
+{"type":"ask","session_id":"0123456789abcdef0123456789abcdef","reason":"wake_word","text":"What is the capital of Japan?"}
+{"type":"done","session_id":"0123456789abcdef0123456789abcdef","answer":"Tokyo."}
+{"type":"reset"}
+```
+
+Only a completed, nonempty local transcript can open a request. Each turn
+uses a fresh ID. One request at a time. Core starts over on `wake_word` and
+accepts `follow_up` after a successful reply on this connection. Core sends
+the latest four successful pairs and the current question to Gemini.
+Voice opens the follow-up window after printing the matching answer.
+Expiry, cancellation, gaps and disabled follow-up clear history via `reset`.
+Core discards history when the socket closes. A failed request returns
+`cancel` with the matching ID and a short error code. Voice drops stale
+results and stops on disconnect. No automatic retries or device actions.
+
+## Cancellation and recovery
+
+Either peer can send `{"type":"cancel","session_id":"0123456789abcdef0123456789abcdef","reason":"stop"}`.
+Voice drops pending audio and ignores late replies. Core acknowledges a
+Voice cancellation with `cancelled` and the same ID. An ordered cancellation
+ends the stream. Core rejects binary data outside a stream, overlapping
+starts, malformed messages and wrong IDs by closing the socket.
+
+Voice bounds pending output to 64 messages. Overflow, stalled writes and
+connection loss discard the connection and turn. Reconnect with capped
+backoff and jitter, repeat hello, clear history and require a fresh wake.
+Never replay audio. Core limits hello to 3 seconds, inactivity to 12 seconds,
+waiting for speech to 65 seconds and streaming to 25 seconds.
+
+The optional `core_link.py --check --reconnect` probe sends `audio_end`
+without an open turn. It expects WebSocket close code 1008 (policy
+violation), a new handshake, then a synthetic turn and cancellation.
+
+Keep diagnostics separate. A future authorized live monitor needs a visible
+indicator, timeout and immediate shutdown on activation, mute or disconnect.
+Never route monitoring to STT or log audio, transcripts, tokens or provider
+response bodies.

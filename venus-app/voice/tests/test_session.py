@@ -1,11 +1,16 @@
 """Drive real capture history and turn logic with scripted wake and speech."""
 
+from concurrent.futures import Future
+import json
 from struct import pack
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 import session
+from benchmark.handsfree import HandsFree
+from core_link import Channel
 from main import FRAMES_PER_SECOND, SAMPLES, WINDOW, WINDOW_MS
 
 QUIET = bytes(WINDOW.size)
@@ -16,11 +21,12 @@ LOUD = pack("<h", 1500) * SAMPLES
 def make_session(config, monkeypatch):
     monkeypatch.setattr("meter.webrtcvad.Vad.is_speech", lambda _, frame, rate: frame == LOUD)
 
-    def build(**timing):
+    def build(*, online=False, **timing):
         config["conversation"].update(timing)
+        link = SimpleNamespace(channel=Channel()) if online else None
         detector = Mock(wakes=0, gaps=0)
         detector.feed.return_value = False
-        return session.Conversation(config, detector, Mock(), Mock())
+        return session.Conversation(config, detector, Mock(), Mock(), link)
 
     return build
 
@@ -118,8 +124,9 @@ def test_follow_up_uses_fresh_audio_and_turn(make_session):
     assert s.on_audio.call_count == 2
 
 
-def test_capture_limit_counts_pre_roll(make_session):
-    s = make_session(max_speech_seconds=1)
+@pytest.mark.parametrize("online", [False, True])
+def test_capture_limit_counts_pre_roll_and_streamed_audio(make_session, online):
+    s = make_session(online=online, max_speech_seconds=1)
     pre = s.config["conversation"]["pre_roll_ms"] // WINDOW_MS
     feed(s, pre)
     feed(s, wake=True)
@@ -147,6 +154,86 @@ def test_gap_discards_history_and_stale_reply(make_session, during_reply):
     assert s.on_audio.call_count == int(during_reply)
 
 
+def test_streams_full_batches_before_end_and_flushes_tail(make_session):
+    s = make_session(online=True)
+    ch = s.channel
+    feed(s, FRAMES_PER_SECOND)
+    assert ch.take() is None
+    feed(s, wake=True)
+    turn = s.turn
+    assert json.loads(ch.take()) == dict(type="wake", session_id=turn, reason="wake_word")
+    assert ch.take() is None
+    speak(s)
+    assert json.loads(ch.take())["type"] == "audio_start"
+    expected = QUIET * (s.config["conversation"]["pre_roll_ms"] // WINDOW_MS)
+    expected += LOUD * (s.config["speech"]["start_ms"] // WINDOW_MS)
+    batches = list(iter(ch.take, None))
+    batch = 5 * WINDOW.size  # Voice v1 sends 50 ms of mono PCM.
+    assert len(batches) == len(expected) // batch > 0
+    finish(s)
+    *remaining, end = iter(ch.take, None)
+    batches.extend(remaining)
+    assert all(len(b) == batch for b in batches[:-1])
+    assert 0 < len(batches[-1]) <= batch
+    expected += QUIET * (s.config["speech"]["silence_timeout_ms"] // WINDOW_MS)
+    assert b"".join(batches) == expected
+    assert json.loads(end) == dict(type="audio_end", session_id=turn)
+    s.on_audio.assert_not_called()
+
+
+@pytest.fixture
+def awaiting_ack(make_session):
+    s = make_session(online=True)
+    feed(s, wake=True)
+    speak(s)
+    turn = finish(s)
+    ch = s.channel
+    messages = list(iter(ch.take, None))
+    size = sum(len(m) for m in messages if isinstance(m, bytes))
+    return s, dict(type="done", session_id=turn, audio_bytes=size)
+
+
+def test_mismatched_count_cancels_turn(awaiting_ack):
+    s, reply = awaiting_ack
+    reply["audio_bytes"] += WINDOW.size
+    s.channel.receive(json.dumps(reply))
+    feed(s)
+    assert s.state == "IDLE" and s.turn is None and not s.acknowledged
+
+
+def test_ack_then_follow_up_and_cancellation(awaiting_ack):
+    s, reply = awaiting_ack
+    ch, turn = s.channel, s.turn
+    ch.receive(json.dumps(reply))
+    feed(s)
+    assert s.acknowledged
+    s.reply_started(turn)
+    s.playback_done(turn)
+    assert ch.take() is None
+    speak(s)
+    assert s.turn != turn
+    for kind in ("wake", "audio_start"):
+        msg = json.loads(ch.take())
+        assert msg["type"] == kind and msg["reason"] == "follow_up" and msg["session_id"] == s.turn
+    s.gap()
+    assert json.loads(ch.take())["type"] == "cancel" and ch.take() is None
+
+
+def test_disconnect_requires_fresh_wake(make_session):
+    s = make_session(online=True)
+    feed(s, wake=True)
+    speak(s)
+    s.channel.drop()
+    s.link.channel = None
+    feed(s, frame=LOUD, wake=True)
+    assert not s.pcm and not s.buffer and s.turn is None
+    s.link.channel = Channel()
+    speak(s)
+    assert s.state == "IDLE" and s.channel.take() is None
+    feed(s, wake=True)
+    assert json.loads(s.channel.take())["type"] == "wake"
+
+
 @pytest.mark.parametrize("channel", ["left", "right"])
 def test_foreground_simulates_reply_and_stops(config, monkeypatch, channel):
     config["audio"]["channel"] = channel
@@ -170,8 +257,79 @@ def test_foreground_simulates_reply_and_stops(config, monkeypatch, channel):
 
 def test_no_implicit_mic_or_invalid_overrides(cli, monkeypatch):
     monkeypatch.setattr(session, "capture", lambda *a, **kw: pytest.fail("mic opened"))
-    for flags in ([], ["--seconds", "0"], ["--seconds", "61"],
+    for flags in ([], ["--check-config", "--whisper"], ["--seconds", "5", "--whisper", "--core"],
+                  ["--seconds", "0"], ["--seconds", "61"], ["--check-config", "--core"],
                   ["--seconds", "5", "--follow-up-seconds", "-1"],
                   ["--seconds", "5", "--max-speech-seconds", "21"]):
+        with pytest.raises(SystemExit):
+            cli(session, *flags)
+
+
+@pytest.mark.parametrize("gap, text, expected", [
+    (False, "lights on", "FOLLOW_UP"),
+    (True, "late reply", "IDLE"),
+    (False, "", "IDLE"),
+])
+def test_whisper_result_opens_only_a_fresh_window(make_session, capsys, gap, text, expected):
+    future = Future()
+    whisper = HandsFree(lambda pcm: future)
+    s = make_session(follow_up_seconds=1)
+    s.on_audio = whisper.submit
+    feed(s, wake=True)
+    speak(s)
+    finish(s)
+    if gap:
+        s.gap()
+    # A slow decode must not use up the window or leak audio into follow-up.
+    for frame in s.buffer.feed(LOUD * 2 * (FRAMES_PER_SECOND + 1)):
+        whisper.feed(s, frame)
+    assert s.state != "FOLLOW_UP"
+    future.set_result((text, 100, 0, 0))
+    whisper.feed(s, QUIET)
+    assert s.state == expected and not s.buffer
+    assert ("WHISPER" in capsys.readouterr().out) == (expected == "FOLLOW_UP")
+    if expected == "FOLLOW_UP":
+        feed(s, FRAMES_PER_SECOND)
+        assert s.state == "IDLE"
+
+
+def test_chat_sends_only_final_text_and_waits_for_matching_answer(make_session, capsys):
+    wire = Channel()
+    future = Future()
+    whisper = HandsFree(lambda _: future, wire)
+    s = make_session(follow_up_seconds=1)
+    s.on_audio = whisper.submit
+
+    def ask(prompt):
+        speak(s)
+        turn = finish(s)
+        assert wire.take() is None
+        future.set_result((prompt, 100, 0, 0))
+        whisper.feed(s, QUIET)
+        assert wire.take() == json.dumps(dict(type="ask", session_id=turn, reason=s.reason, text=prompt))
+        return turn
+
+    feed(s, wake=True)
+    first = ask("Name a city")
+    wire.receive(json.dumps(dict(type="done", session_id="late", answer="stale")))
+    for _ in range(FRAMES_PER_SECOND):
+        whisper.feed(s, QUIET)
+    assert s.state == "THINKING"
+    wire.receive(json.dumps(dict(type="done", session_id=first, answer="Paris")))
+    whisper.feed(s, QUIET)
+    assert s.state == "FOLLOW_UP" and "Paris" in capsys.readouterr().out
+    future = Future()
+    second = ask("Where is it?")
+    assert second != first and s.reason == "follow_up"
+    s.gap()
+    wire.receive(json.dumps(dict(type="done", session_id=second, answer="stale")))
+    whisper.feed(s, QUIET)
+    assert s.state == "IDLE" and "stale" not in capsys.readouterr().out
+    assert json.loads(wire.take())["type"] == "reset"
+
+
+def test_gemini_requires_explicit_exclusive_mode(cli):
+    for flags in (["--gemini", "--check-config"], ["--seconds", "5", "--whisper", "--gemini"],
+                  ["--seconds", "5", "--core", "--gemini"]):
         with pytest.raises(SystemExit):
             cli(session, *flags)

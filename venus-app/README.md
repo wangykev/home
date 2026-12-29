@@ -1,9 +1,10 @@
-# Venus · Offline Core and Voice
+# Venus · Core and Voice
 
 Core serves a read-only status page and a liveness check. Voice opens the
 microphone only for an explicit foreground capture. The meters and session
 test keep audio in RAM. Only the [V2 training collector](voice/training/v2/)
-saves takes you accept. The [Voice protocol](docs/voice-v1.md) is a proposal only.
+saves takes you accept. The [M5 test](#m5--voice-to-core) sends active
+turns to development Core over the [Voice WebSocket](docs/voice-v1.md).
 
 For permanent setup, follow the [Core-only Pi installation and manual update guide](docs/core-install.md).
 
@@ -31,8 +32,8 @@ curl -fsS http://127.0.0.1:18100/health
 Expect `{"status":"ok","version":"dev"}`. This checks Core only. The page
 shows a snapshot at request time. Stop the foreground server with Ctrl+C.
 
-Unset or empty `VENUS_LISTEN_ADDR` uses `127.0.0.1:18100`. The server has
-no authentication. Keep it on loopback. To change the port and version
+Unset or empty `VENUS_LISTEN_ADDR` uses `127.0.0.1:18100`. The page and
+health check are public. Keep them on loopback. To change the port and version
 
 ```sh
 (cd core && VENUS_LISTEN_ADDR=127.0.0.1:18101 go run -ldflags '-X main.version=m1' .)
@@ -139,7 +140,7 @@ On the Mac, keep the selected `hey_venus.json` and `hey_venus.tflite` together
 in `voice/models/`. If choosing a new candidate, copy those two files from
 the extraction directory above and update `wake.sha256` and `wake.threshold`
 in `voice.example.yaml` from its report. The model path is relative to the YAML.
-Only `--wake` includes this pair in a fresh Pi test directory.
+The `--wake` and `--handsfree` trials include this pair in a fresh Pi directory.
 
 ```sh
 bash voice/stage-test.sh my-pi /mnt/data TestStore --wake
@@ -255,8 +256,8 @@ Without `--ring`, the session stays terminal-only.
 Thinking and speaking share one smooth brightness cycle. Voice blends the
 colors over 150 ms and sends up to 50 RGB updates per second while fading.
 To slow the cycle down, copy `voice.example.yaml` to `voice.local.yaml` in
-the test folder and raise `ring.breath_ms` from 1500 to 2400. Raise
-`ring.breath_min_percent` from 20 to 35 for a gentler dip, or use 100
+the test folder and raise `ring.breath_ms`. Raise
+`ring.breath_min_percent` for a gentler dip, or use 100
 for steady brightness. Run `ring.py --demo` again to preview the change.
 
 The [ReSpeaker USB commands](https://github.com/respeaker/reSpeaker_XVF3800_USB_4MIC_ARRAY/blob/master/python_control/xvf_host.py)
@@ -265,6 +266,346 @@ If the probe fails, check `lsusb -d 2886:001a` and the permissions on the
 USB path printed by the tool. Keep Python unprivileged. A startup failure
 stops before capture. During capture a failed LED update leaves the terminal
 running. Unplugging the array can prevent restoration.
+
+## M5 · Voice to Core
+
+### First check · mic off
+
+From `venus-app/` on the Mac, choose either command. The first runs both
+ends locally. The second runs Voice on the Pi over an SSH reverse tunnel.
+
+```sh
+python3 voice/check-link.py
+python3 voice/check-link.py --pi my-pi /mnt/data TestStore
+```
+
+Each run starts a temporary Mac Core on a free loopback port. The Pi
+option needs port 18100 free on the Pi and leaves a fresh test directory
+under `venus-dev/` with the client, locked project files and virtual
+environment. The one-time token travels over SSH stdin. No models, YAML
+or recordings are copied. Core and the tunnel stop when the check ends.
+
+Look for `turns=0 received=0 bytes`. The first disconnect is intentional.
+Voice sends an out-of-order control message, checks that Core rejected it,
+then reconnects for a 1,920-byte synthetic turn and a cancellation. Expect
+two `PASS` lines. This checks transport only. Try the mic separately below.
+
+### Live wake and follow-up
+
+Use two Mac terminals starting in `venus-app/`. The installed Pi Core on
+port 8100 and the Voice service stay untouched. Substitute your SSH alias,
+mount and volume label below.
+
+**Terminal A** stages the isolated Voice files and opens the reverse tunnel.
+Leave this SSH session open. Use the exact `cd` line printed by the helper.
+
+```sh
+bash voice/stage-test.sh my-pi /mnt/data TestStore --wake
+ssh -o ExitOnForwardFailure=yes -o ControlPath=none -R 127.0.0.1:18100:127.0.0.1:18100 my-pi
+```
+
+In that Pi directory, run the following. Stop at the hidden token prompt.
+
+```bash
+export PATH="$HOME/.local/bin:$PATH" UV_LINK_MODE=copy
+uv run --locked python -m pytest -q
+read -rsp 'Development token: ' VENUS_VOICE_TOKEN && export VENUS_VOICE_TOKEN && echo
+```
+
+**Terminal B** runs a development Core on the Mac. This puts a fresh
+temporary token on the clipboard. Paste it directly into Terminal A's
+hidden prompt and press Enter. Keep it out of chat, config files and shell
+history. Copying the next command replaces the clipboard contents.
+
+```sh
+cd core
+export VENUS_VOICE_TOKEN="$(openssl rand -hex 32)"
+printf %s "$VENUS_VOICE_TOKEN" | pbcopy
+VENUS_LISTEN_ADDR=127.0.0.1:18100 go run .
+```
+
+**Terminal A** checks the tunnel, handshakes, sends 60 ms of generated
+silence and cancels a second turn. Neither command opens the microphone.
+
+```sh
+curl -fsS http://127.0.0.1:18100/health
+uv run --locked python core_link.py --check
+```
+
+Expect version `dev` and `PASS | synthetic 1920 bytes | cancellation acknowledged | mic off`.
+Close the collector before the live tests. Each command below opens the
+mic for its stated duration. Omit `--ring` if USB permissions have reset.
+
+```sh
+uv run --locked python session.py --core --seconds 10
+uv run --locked python session.py --core --ring --seconds 40
+```
+
+1. Stay quiet for the first run. Check Terminal B for `turns=0 received=0 bytes`.
+2. Say “Hey Venus, turn the lights on” during the second run. Expect
+   `Voice streaming` before you finish speaking, matching byte counts on
+   both ends, a silent mock reply and an eight-second follow-up window.
+   Ask a follow-up. No devices are controlled.
+3. Wait for idle. Say only “Hey Venus” and wait five seconds for a
+   cancellation. For a mid-stream cancellation, press Ctrl+C during speech.
+4. To test recovery, run another 40-second session. While speaking, stop
+   **only Terminal B's development Core** with Ctrl+C. Restart it in that
+   same shell with `VENUS_LISTEN_ADDR=127.0.0.1:18100 go run .`. Keep the
+   token unchanged. After `Core ready`, wait a moment and wake Venus again.
+   The interrupted request must never replay.
+
+Exit SSH to close the tunnel. Stop development Core and run
+`unset VENUS_VOICE_TOKEN` in Terminal B. Without the token Core leaves
+`/ws/voice` disabled. Without `--core`, Voice remains local.
+
+## M6.2 · Gemini conversations on the Pi
+
+Use this foreground trial for eligible developer testing. Check Google's
+[Gemini API terms](https://ai.google.dev/gemini-api/terms) before testing.
+Free-tier prompts and replies may be reviewed. Use non-sensitive examples
+and tell everyone within earshot when the trial is running. Whisper and the
+wake detector run on the Pi. In Gemini mode, Core sends the completed
+transcript, instructions and up to four recent question/answer pairs to
+`gemini-3.5-flash-lite` over HTTPS. The terminal displays transcripts and
+replies. Audio stays on the Pi. Terminal scrollback can retain text.
+
+### Stage from the Mac
+
+From `venus-app/`, reuse the M6.1d parent with its original build and model.
+Substitute the SSH alias, mount, label and directory printed for your Pi.
+
+```sh
+bash voice/benchmark/run.sh my-pi /mnt/data TestStore speech-bench.XXXXXXXX --gemini
+ssh -o ClearAllForwardings=yes my-pi
+```
+
+The helper cross-compiles Core for Linux ARM64, stages an explicit list of
+files and the selected Hey Venus pair in a fresh private `gemini.*` folder,
+links Whisper and installs locked dependencies. The mic-off check uses
+synthetic speech and two scripted answers. A pass verifies the wake, local
+transcripts, loopback connection, conversation history and window expiry.
+The synthetic chat waits four real seconds before the first wake to exercise
+the idle connection.
+
+### Try live replies
+
+Open [AI Studio API Keys](https://aistudio.google.com/apikey). Create a key
+in your chosen free-tier project. Check the project's Flash-Lite limits in
+[AI Studio](https://aistudio.google.com/rate-limit). Keep the key private.
+In an interactive Pi shell, run the printed `cd` command, then run
+
+```sh
+bash voice/chat.sh --text
+```
+
+Paste the key at the hidden prompt and press Enter. Ask “What is the capital
+of France?” and then “What river runs through it?” Use `/reset` to clear
+context or `/quit` to exit. The typed prompt skips terminal escape sequences
+such as the up arrow. A failed request leaves the prompt open with the
+previous successful exchanges. Each launch prompts for the key and passes it
+to Core through a private pipe. Keep it out of commands, files and Git.
+
+When ready to open the mic, run
+
+```sh
+bash voice/chat.sh --seconds 60
+```
+
+Say “Hey Venus” and a question. Wait for the answer and `FOLLOW_UP` before
+asking another question. Each reply opens eight seconds by default. After
+`IDLE`, a fresh wake starts a new conversation. Add `--follow-up-seconds 15`
+to allow more reading time, or use zero for a single turn. Ctrl+C stops the
+trial early. Follow-up speech can include other people within mic range.
+
+Answers are text only. Speech output, tools and device execution are outside
+this trial. Each turn uses one Gemini request. For a rate limit, check the
+project dashboard and wait for quota. If Gemini returns HTTP 503, try again
+later. For a timeout or network error, check connectivity from the Pi.
+For an access error, verify the key
+and model in the same project. For a mic-only comparison, use the local
+Whisper trial below.
+
+## M6.1g · Hands-free Whisper on the Pi
+
+From `venus-app/` on the Mac, use the M6.1d benchmark directory and
+the wake model from M4.2b. Substitute your SSH alias, mount, label and folder.
+
+```sh
+bash voice/benchmark/run.sh my-pi /mnt/data TestStore speech-bench.XXXXXXXX --handsfree
+ssh -o ClearAllForwardings=yes my-pi
+```
+
+The helper creates a private `handsfree.*` directory and checks a synthetic
+wake, command, follow-up and expiry with the mic and ring off. On the Pi,
+use the printed `cd` command, then run
+
+```sh
+.venv/bin/python -B voice/session.py --whisper --seconds 60
+```
+
+1. Say “Hey Venus” and a short request. Pause for the transcript.
+2. When `FOLLOW_UP` appears, speak again without the wake phrase. Each
+   transcript starts a fresh eight-second window. Speech during `THINKING`
+   is ignored.
+3. Wait for `IDLE`. Ordinary speech should now be ignored until “Hey Venus”.
+
+Use `--follow-up-seconds 12` to extend the window or `0` to disable it.
+Add `--silence-ms 500` for shorter pauses or `--ring` for LED feedback.
+The mic stays open for the timed run. Ctrl+C stops it early. Only completed
+turns go to local Whisper. Audio stays in RAM and transcripts appear in
+the terminal. There are no spoken replies, Core calls or device commands.
+
+## M6.1f · Pi speech detection and Whisper
+
+From `venus-app/` on the Mac, use the parent benchmark directory from
+M6.1d. Replace the example alias, mount, label and directory name.
+
+```sh
+bash voice/benchmark/run.sh my-pi /mnt/data TestStore speech-bench.XXXXXXXX --auto
+```
+
+This creates a private `auto.*` directory alongside the tuning trial.
+It links the existing Whisper build, installs WebRTC VAD and PyYAML with
+uv, then checks synthetic commands with the mic off. The reported latency
+measures recognition after capture. The silence interval adds to that time.
+
+SSH into the Pi and run the printed `cd` command. Then run
+
+```sh
+.venv/bin/python -B voice/auto.py --mic
+```
+
+Press Enter and speak. The meter shows speech and brief pauses. With the
+example YAML, 700 ms of quiet ends the turn and closes the mic before
+Whisper runs. Silence for 5 seconds or reaching the 20-second capture
+limit discards the turn. Enter starts another turn. Use `q` to quit or
+Ctrl+C to cancel. No wake word or Core connection is needed.
+
+Add `--silence-ms 500` for quicker replies or `--silence-ms 900` for more
+time between words. Use `--min-dbfs` to adjust the speech floor. Overrides
+last one run. The default is the right channel and Whisper base.en with
+the medium audio window and four threads. Audio stays in RAM. Transcripts
+appear in your terminal scrollback.
+
+## M6.1e · Tune Whisper on the Pi
+
+On the Mac, append the directory name printed by [M6.1d](#m61d--whisper-on-the-pi).
+Replace the example SSH alias, mount, label and directory.
+
+```sh
+bash voice/benchmark/run.sh my-pi /mnt/data TestStore speech-bench.XXXXXXXX
+```
+
+The Pi creates a private `tune.*` subdirectory, verifies the existing model
+and links a small helper against the existing build. No downloads, mic,
+playback or services. Keep the parent directory for its model and libraries.
+
+Whisper loads once. The first decode is timed separately. Each phrase runs
+with fresh text context, first at its original length and again with silence
+to mimic a four-second mic turn. Four threads run the full beam search reference,
+full greedy decoding, then greedy decoding with 512 and 256 audio context
+steps. The best mode repeats with three, two and one threads. Lowest word
+error rate wins, then lowest median. CPU shows average cores during inference.
+Peak memory is the worker's high-water mark across the run.
+
+For a real voice test, SSH in and change to the **printed tune directory**.
+Use the suggested command, for example
+
+```sh
+python3 -B -m voice.benchmark.tune --mic --mode medium --threads 4
+```
+
+Press Enter for one four-second right-channel recording. Speak after
+“Speak now”. The mic closes before decoding. Repeat or enter `q` to quit.
+Ctrl+C cancels. Audio stays in RAM. Text appears in terminal scrollback.
+Compare the same phrase with `--mode reference` if words
+are missed. Use `--seconds 1` through `--seconds 10` to change the duration.
+Short and medium use the full window when the recording plus one second
+of padding would exceed their window. No wake word, automatic endpoint,
+Core connection or saved settings in this trial.
+
+## M6.1d · Whisper on the Pi
+
+From `venus-app/` on the Mac, substitute your SSH alias, mount and label.
+
+```sh
+bash voice/benchmark/run.sh my-pi /mnt/data TestStore
+```
+
+The Mac uses Swift and FFmpeg to generate six synthetic phrases in memory.
+Only the Pi runs Whisper. The microphone and speakers stay off. Run without
+arguments for a separate Mac-only test with the [local setup](#m61a--one-shot-whisper-on-the-mac).
+
+Each Pi run creates a fresh `venus-dev/speech-bench.*` directory. Allow
+several minutes for the verified base.en model download (about 148 MB)
+and [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.9.6)
+build. The Pi needs internet, Python 3, curl, make, a C++ toolchain and
+CMake or uv. No sudo or service changes.
+
+**Exact** counts matching phrases. **WER** is word edits divided by reference
+words. Scoring ignores case, punctuation and equivalent number spellings.
+**Final** includes starting Whisper and loading the model for each phrase.
+It excludes capture, silence detection and network time. CPU counts time
+across cores per second of audio. Peak RSS measures process memory.
+Wake accuracy and room noise need separate hardware tests.
+
+## M6.1c · Speak until you pause
+
+Use the [local Whisper setup](#m61a--one-shot-whisper-on-the-mac)
+below. From `venus-app/` on the Mac, run
+
+```sh
+python3 voice/check-link.py --auto
+```
+
+Press **Enter** once per turn. Speak when the meter appears. Voice
+keeps the beginning of your phrase, waits through short pauses and closes
+the mic before Whisper transcribes. The transcript stays in terminal
+scrollback. Press **q** and Enter to quit or **Ctrl+C** to cancel.
+
+With the example settings, Voice waits up to 5 seconds for speech and
+ends the turn after 700 ms of quiet. A silent attempt sends no audio.
+Continuous speech that hits the 20-second limit is discarded. The meter
+shows the detected level and pause progress.
+
+To allow longer pauses or pick up quieter speech, try these independently.
+They affect only the current run.
+
+```sh
+python3 voice/check-link.py --auto --silence-ms 1000
+python3 voice/check-link.py --auto --min-dbfs -45
+```
+
+Defaults come from `speech` and `conversation` in `voice/voice.local.yaml`
+when present, otherwise `voice/voice.example.yaml`. The Mac trial ignores
+wake, ring and Pi device settings. No cloud calls or audio files.
+
+## M6.1a · One-shot Whisper on the Mac
+
+From `venus-app/`, run the following once on a new Mac. The helper checks
+the [Whisper base.en model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.en.bin)
+against its published SHA-256 and keeps it in Git-ignored `build/whisper/`.
+
+```sh
+brew install whisper.cpp ffmpeg
+bash voice/get-whisper.sh
+```
+
+When ready to use the Mac's default microphone, run
+
+```sh
+python3 voice/check-link.py --transcribe 5
+```
+
+Allow Terminal microphone access if prompted. Speak when the meter appears.
+Use 1–15 seconds or Ctrl+C to cancel. The mic closes before local
+recognition begins. The transcript appears once in the terminal and stays
+in its scrollback. No audio or text files are created by the trial.
+
+Each run starts a private Core on the Mac, sends one manual turn over
+loopback and exits. A basic silence check can reject a quiet input. No
+wake model, YAML tuning, Pi, cloud key, playback or command routing is
+involved. The M5 wake and follow-up tests remain count-only.
 
 ## Pi foreground smoke test
 

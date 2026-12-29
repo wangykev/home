@@ -4,8 +4,10 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -35,6 +37,14 @@ func routes() http.Handler {
 	page := template.Must(template.New("status").Parse(indexHTML))
 
 	mux := http.NewServeMux()
+	if token := os.Getenv("VENUS_VOICE_TOKEN"); token != "" {
+		host, _, err := net.SplitHostPort(listenAddr())
+		if err == nil && net.ParseIP(host).IsLoopback() && tokenPattern.MatchString(token) {
+			mux.HandleFunc("GET /ws/voice", voiceHandler(token, localWhisper(os.Getenv("VENUS_WHISPER_MODEL"))))
+		} else {
+			log.Print("Voice disabled. Use a loopback address and a 64-character lowercase hex token.")
+		}
+	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -54,6 +64,12 @@ func routes() http.Handler {
 }
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--gemini" || os.Args[1] == "--check-chat") {
+		if err := chatTrial(os.Args[1], os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	server := &http.Server{
 		Addr:              listenAddr(),
 		Handler:           routes(),
@@ -61,6 +77,14 @@ func main() {
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	log.Printf("Starting Venus Core %s on %s", version, server.Addr)
-	log.Fatal(server.ListenAndServe())
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Let development tools discover an OS-assigned port without parsing logs.
+	if _, port, _ := net.SplitHostPort(server.Addr); port == "0" {
+		fmt.Println(listener.Addr())
+	}
+	log.Printf("Starting Venus Core %s on %s", version, listener.Addr())
+	log.Fatal(server.Serve(listener))
 }

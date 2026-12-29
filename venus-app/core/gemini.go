@@ -1,0 +1,150 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+const instructions = "You are Venus, a voice assistant. Answer in one or two concise, natural sentences suitable for speech. Use plain text. Resolve follow-ups from this conversation. Ask a short question if unclear. You have no device control, live sensors, web access or tools. Never claim you performed an action."
+
+type part struct {
+	Text    string `json:"text"`
+	Thought bool   `json:"thought,omitempty"`
+}
+
+type message struct {
+	Role  string `json:"role,omitempty"`
+	Parts []part `json:"parts"`
+}
+
+func line(role, text string) message {
+	return message{Role: role, Parts: []part{{Text: text}}}
+}
+
+// The adapter receives bounded text only. Provider errors never include request data.
+type responder func(context.Context, []message) (string, error)
+
+var unavailable = errors.New("Gemini unavailable")
+var slow = errors.New("Gemini request timed out")
+var unreachable = errors.New("could not reach Gemini. Check the Pi network")
+var badResponse = errors.New("incomplete or unreadable Gemini response")
+var quota = errors.New("rate limited")
+var denied = errors.New("check API key and project access")
+var blocked = errors.New("no complete answer")
+
+func gemini(key string) responder {
+	client := &http.Client{
+		Timeout:       15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return func(ctx context.Context, turns []message) (string, error) {
+		body, err := json.Marshal(map[string]any{
+			"systemInstruction": line("", instructions),
+			"contents":          turns,
+			"generationConfig":  map[string]any{"maxOutputTokens": 512},
+		})
+		if err != nil {
+			return "", unavailable
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, geminiURL, bytes.NewReader(body))
+		if err != nil {
+			return "", unavailable
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-goog-api-key", key)
+		res, err := client.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			var networkErr net.Error
+			if errors.As(err, &networkErr) && networkErr.Timeout() {
+				return "", slow
+			}
+			return "", unreachable
+		}
+		defer res.Body.Close()
+		switch res.StatusCode {
+		case http.StatusTooManyRequests:
+			return "", fmt.Errorf("%w (HTTP %d)", quota, res.StatusCode)
+		case 400, 401, 403:
+			return "", fmt.Errorf("%w (HTTP %d)", denied, res.StatusCode)
+		case http.StatusOK:
+		default:
+			return "", fmt.Errorf("%w (HTTP %d)", unavailable, res.StatusCode)
+		}
+		var result struct {
+			Candidates []struct {
+				Content      message
+				FinishReason string
+			}
+		}
+		if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&result); err != nil {
+			var networkErr net.Error
+			if errors.As(err, &networkErr) && networkErr.Timeout() {
+				return "", slow
+			}
+			return "", badResponse
+		}
+		if len(result.Candidates) == 0 || result.Candidates[0].FinishReason != "STOP" {
+			return "", blocked
+		}
+		var answer strings.Builder
+		for _, piece := range result.Candidates[0].Content.Parts {
+			if !piece.Thought {
+				answer.WriteString(piece.Text)
+			}
+		}
+		return answer.String(), nil
+	}
+}
+
+type dialogue struct {
+	respond responder
+	history []message
+}
+
+func (d *dialogue) ask(ctx context.Context, text string, follow bool) (string, error) {
+	if !follow {
+		d.history = nil
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || len(text) > 2048 || (follow && len(d.history) == 0) {
+		return "", invalidVoice
+	}
+	turns := append(d.history, line("user", text))
+	reply, err := d.respond(ctx, turns)
+	if err != nil {
+		return "", err
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	// Keep terminal output single-line, including when a model returns escape codes.
+	reply = strings.Map(func(r rune) rune {
+		if r < 32 || (r >= 127 && r <= 159) {
+			return ' '
+		}
+		return r
+	}, reply)
+	reply = strings.Join(strings.Fields(reply), " ")
+	if reply == "" || len(reply) > 2800 {
+		return "", blocked
+	}
+	turns = append(turns, line("model", reply))
+	const keep = 4 * 2
+	if len(turns) > keep {
+		turns = turns[len(turns)-keep:]
+	}
+	d.history = turns
+	return reply, nil
+}

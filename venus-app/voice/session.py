@@ -1,4 +1,4 @@
-"""Foreground conversation test. One mic, local detection and a silent mock reply."""
+"""Foreground conversation test. One mic, local detection and optional local transcription."""
 
 import argparse
 from contextlib import closing, nullcontext
@@ -8,21 +8,26 @@ from uuid import uuid4
 
 import yaml
 
+from core_link import BATCH, connected
 from main import CaptureBuffer, FRAMES_PER_SECOND, WINDOW, WINDOW_MS, capture
 from meter import SpeechDetector, swatch
 from ring import session_ring
-from voice_config import default_config, settings, validate_conversation
+from voice_config import default_config, settings, validate_conversation, validate_speech
 from wake import Detector, load_model
 
 
 class Conversation:
     """Advance on captured audio time. Only a matching reply can open follow-up."""
 
-    def __init__(self, config, detector, on_audio, notify):
+    def __init__(self, config, detector, on_audio, notify, link=None):
         self.config = config
         self.detector = detector
         self.on_audio = on_audio
         self.notify = notify
+        self.link = link
+        self.channel = link.channel if link else None
+        self.sent = 0
+        self.acknowledged = False
         self.buffer = CaptureBuffer(config["audio"]["channel"])
         self.pcm = bytearray()
         timing = config["conversation"]
@@ -31,7 +36,7 @@ class Conversation:
         self.limit = timing["max_speech_seconds"] * FRAMES_PER_SECOND
         self.follow = timing["follow_up_seconds"] * FRAMES_PER_SECOND
         self.state = "IDLE"
-        self.turn = self.speech = None
+        self.turn = self.speech = self.reason = None
         self.elapsed = self.frames = self.completed = self.follow_ups = 0
 
     def _enter(self, state, reason):
@@ -40,6 +45,8 @@ class Conversation:
         self.notify(state, reason)
 
     def cancel(self, reason):
+        if self.channel and self.turn and not self.acknowledged:
+            self.channel.send(self.turn, "cancel", reason=reason)
         self.pcm.clear()
         self.buffer.reset()
         self.turn = self.speech = None
@@ -56,23 +63,67 @@ class Conversation:
     def playback_done(self, turn):
         if self.state != "SPEAKING" or self.turn != turn:
             return
+        self.finish_turn()
+
+    def finish_turn(self):
         self.turn = None
-        self.buffer.reset()  # Never use playback audio as follow-up pre-roll.
+        self.buffer.reset()  # No playback or processing audio in the next turn.
         if self.follow:
             self.speech = SpeechDetector(self.config)
             self._enter("FOLLOW_UP", f"listening for {self.follow // FRAMES_PER_SECOND}s")
         else:
             self._enter("IDLE", "follow-up disabled")
 
-    def feed(self, frame: bytes):
+    def _wake(self, reason):
+        self.reason = reason
+        self.turn = uuid4().hex
+        self.sent = 0
+        self.acknowledged = False
+        if self.channel:
+            self.channel.send(self.turn, "wake", reason=reason)
+
+    def _check_link(self):
+        # A connection change invalidates the keyword history and the entire turn.
+        current = self.link.channel
+        if current and current.failed:
+            current = None
+        if current is not self.channel:
+            self.cancel("Core reconnected" if current else "Core unavailable")
+            self.channel = current
+            self.detector.reset()
+            return False
+        if not current:
+            self.buffer.reset()
+            return False
+        reply = current.result(self.turn)
+        if reply:
+            if (self.state != "THINKING" or reply["type"] != "done"
+                    or reply.get("audio_bytes") != self.sent):
+                self.cancel("Core cancelled or byte count mismatch")
+                return False
+            self.acknowledged = True
+            print(f"       CORE       {self.sent} bytes acknowledged", flush=True)
+        if self.state == "THINKING" and not self.acknowledged and self.elapsed >= 3 * FRAMES_PER_SECOND:
+            self.cancel("Core reply timeout")
+            return False
+        return True
+
+    def feed(self, frame: bytes, *, draining=False):
         """Consume the newest frame from self.buffer, including it exactly once."""
         self.frames += 1
         self.elapsed += 1
+        if draining:
+            # Advance cooldown but keep recognition-time audio out of later turns.
+            self.detector.feed(frame, armed=False)
+            self.buffer.reset()
+            return
+        if self.link and not self._check_link():
+            return
         woke = self.detector.feed(frame, armed=self.state == "IDLE")
         if self.state == "IDLE":
             if woke:
                 self.detector.reset()  # Discard keyword history before rearming.
-                self.turn = uuid4().hex
+                self._wake("wake_word")
                 self.speech = SpeechDetector(self.config)
                 self._enter("LISTENING", "Hey Venus")
             return
@@ -88,8 +139,10 @@ class Conversation:
                     self.cancel("follow-up expired" if follow else "no speech")
                 return
             if follow:
-                self.turn = uuid4().hex
+                self._wake("follow_up")
                 self.follow_ups += 1
+            if self.channel:
+                self.channel.start(self.turn, "follow_up" if follow else "wake_word")
             # Include the voting window plus pre-roll without duplicating this frame.
             onset = min(self.elapsed, self.speech.activity.votes.maxlen)
             size = min(onset + self.pre_roll, self.limit) * WINDOW.size
@@ -98,11 +151,21 @@ class Conversation:
         else:
             self.pcm.extend(frame)
 
-        if len(self.pcm) >= self.limit * WINDOW.size:
+        if self.sent + len(self.pcm) >= self.limit * WINDOW.size:
             self.cancel("capture limit")
-        elif activity == "END":
-            # Only complete turns reach the consumer. No audio survives in the session.
-            self.on_audio(self.turn, bytes(self.pcm))
+            return
+        if self.channel:
+            # Stream complete 50 ms batches immediately. Only the tail may be short.
+            while self.pcm and (len(self.pcm) >= BATCH or activity == "END"):
+                chunk = bytes(self.pcm[:BATCH])
+                self.channel.send(self.turn, chunk)
+                self.sent += len(chunk)
+                del self.pcm[:BATCH]
+        if activity == "END":
+            if self.channel:
+                self.channel.send(self.turn, "audio_end")
+            else:
+                self.on_audio(self.turn, bytes(self.pcm))
             self.pcm.clear()
             self.buffer.reset()
             self.speech = None
@@ -110,7 +173,7 @@ class Conversation:
             self._enter("THINKING", "speech ended")
 
 
-def run(config, detector, seconds, show=None):
+def run(config, detector, seconds, show=None, link=None, whisper=None):
     def notify(state, reason):
         if show is not None:
             show(state.lower())
@@ -121,16 +184,24 @@ def run(config, detector, seconds, show=None):
     def discard(turn, pcm):
         print(f"       END        {len(pcm) // WINDOW.size * WINDOW_MS} ms discarded", flush=True)
 
-    session = Conversation(config, detector, discard, notify)
-    print(f"Starting mic for {seconds}s | RAM only | silent mock reply | Ctrl+C to stop")
+    session = Conversation(config, detector, whisper.submit if whisper else discard, notify, link)
+    mode = "active speech to Core" if link else "RAM only"
+    output = "local Whisper · terminal text only" if whisper else "silent mock reply"
+    if whisper and whisper.chat:
+        mode, output = "local audio", "completed transcripts to Gemini · terminal replies"
+    print(f"Starting mic for {seconds}s | {mode} | {output} | Ctrl+C to stop")
     notify("IDLE", "say Hey Venus")
     try:
         with closing(capture(session.buffer, config["audio"]["device"], seconds,
                              on_gap=session.gap)) as frames:
             for frame in frames:
+                if whisper:
+                    whisper.feed(session, frame)
+                    continue
                 session.feed(frame)
                 # Stand in for Core and playback without blocking capture.
-                if session.state == "THINKING" and session.elapsed == 500 // WINDOW_MS:
+                if (session.state == "THINKING" and session.elapsed >= 500 // WINDOW_MS
+                        and (not link or session.acknowledged)):
                     session.reply_started(session.turn)
                 elif session.state == "SPEAKING" and session.elapsed == FRAMES_PER_SECOND:
                     session.playback_done(session.turn)
@@ -149,12 +220,18 @@ def main():
     action.add_argument("--seconds", type=int, help="open mic for 1–60 seconds")
     action.add_argument("--check-config", action="store_true", help="validate without the mic")
     parser.add_argument("--ring", action="store_true", help="drive the ReSpeaker LEDs during capture")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--whisper", action="store_true", help="transcribe after wake on the Pi")
+    output.add_argument("--gemini", action="store_true", help="local Whisper and text replies via foreground Core")
+    output.add_argument("--core", action="store_true", help="send active turns to development Core")
     parser.add_argument("--config", type=Path, default=default_config())
+    parser.add_argument("--silence-ms", type=int, help="temporary end pause in 10 ms steps")
+    parser.add_argument("--min-dbfs", type=int, help="temporary speech level floor")
     parser.add_argument("--follow-up-seconds", type=int, help="temporary window, zero disables")
     parser.add_argument("--max-speech-seconds", type=int, help="temporary capture cap")
     args = parser.parse_args()
-    if args.ring and args.check_config:
-        parser.error("--ring requires --seconds")
+    if (args.ring or args.core or args.whisper or args.gemini) and args.check_config:
+        parser.error("--ring, --core, --gemini and --whisper require --seconds")
     if args.seconds is not None and not 1 <= args.seconds <= 60:
         parser.error("--seconds must be 1–60")
     try:
@@ -167,19 +244,30 @@ def main():
             if getattr(args, key) is not None:
                 timing[key] = getattr(args, key)
         validate_conversation(timing)
+        speech = config["speech"]
+        if args.silence_ms is not None:
+            speech["silence_timeout_ms"] = args.silence_ms
+        if args.min_dbfs is not None:
+            speech["min_speech_dbfs"] = args.min_dbfs
+        validate_speech(speech)
         with closing(load_model(args.config.parent / wake["model"], wake["sha256"])) as model:
             detector = Detector(model, wake["threshold"], wake["cooldown_ms"])
             print(f"Hey Venus {detector.threshold} | {config['audio']['channel']} | SHA-256 OK "
                   f"| wait {timing['no_speech_timeout_ms']} ms "
-                  f"| cap {timing['max_speech_seconds']}s | follow-up {timing['follow_up_seconds']}s")
+                  f"| pause {speech['silence_timeout_ms']} ms | cap {timing['max_speech_seconds']}s | follow-up {timing['follow_up_seconds']}s")
             if args.check_config:
                 SpeechDetector(config).classify(bytes(WINDOW.size))
                 detector.check_silence()
                 print("Silence OK | mic disabled")
                 return 0
             lights = session_ring(config["ring"]) if args.ring else nullcontext()
-            with lights as show:
-                return run(config, detector, args.seconds, show)
+            connection = connected() if args.core else nullcontext()
+            recognition = nullcontext()
+            if args.whisper or args.gemini:
+                from benchmark.handsfree import local_whisper
+                recognition = local_whisper(chat=args.gemini)
+            with recognition as whisper, connection as link, lights as show:
+                return run(config, detector, args.seconds, show, link=link, whisper=whisper)
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, ValueError, yaml.YAMLError) as error:

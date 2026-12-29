@@ -47,6 +47,53 @@ def validate_conversation(values: dict) -> None:
             raise ValueError(f"{key} must be {low}–{high} in steps of {step}")
 
 
+def validate_speech(speech: dict) -> None:
+    keys = {"vad_aggressiveness", "silence_timeout_ms", "min_speech_dbfs", "start_ms"}
+    if not isinstance(speech, dict) or set(speech) != keys:
+        raise ValueError(f"speech requires exactly {', '.join(sorted(keys))}")
+    mode = speech["vad_aggressiveness"]
+    if type(mode) is not int or not 0 <= mode <= 3:
+        raise ValueError("vad_aggressiveness must be an integer from 0 to 3")
+    level = speech["min_speech_dbfs"]
+    if type(level) not in (int, float) or not -90 <= level <= 0:
+        raise ValueError("min_speech_dbfs must be a number from -90 to 0")
+    start = speech["start_ms"]
+    if type(start) is not int or not 10 <= start <= 500 or start % WINDOW_MS:
+        raise ValueError("start_ms must be 10–500 in 10 ms steps")
+    ms = speech["silence_timeout_ms"]
+    if type(ms) is not int or not 10 <= ms <= 20000 or ms % WINDOW_MS:
+        raise ValueError("silence_timeout_ms must be 10–20000 in 10 ms steps")
+
+
+def validate_audio(audio):
+    if not isinstance(audio, dict) or set(audio) != {"device", "channel"}:
+        raise ValueError("audio requires exactly channel, device")
+    device = audio["device"]
+    if not isinstance(device, str) or not device.strip() or not device.isprintable():
+        raise ValueError("audio.device must be a printable ALSA device name")
+    if audio["channel"] not in ("left", "right"):
+        raise ValueError("audio.channel must be left or right")
+
+
+def endpoint_settings(path: Path, silence_ms=None, min_dbfs=None, *, alsa=False) -> dict:
+    """Manual turns are independent of wake and ring settings."""
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict) or not isinstance(config.get("speech"), dict):
+        raise ValueError("Expected speech settings in the Voice YAML")
+    speech = config["speech"]
+    if silence_ms is not None:
+        speech["silence_timeout_ms"] = silence_ms
+    if min_dbfs is not None:
+        speech["min_speech_dbfs"] = min_dbfs
+    validate_speech(speech)
+    validate_conversation(config.get("conversation"))
+    endpoint = {"speech": speech, "conversation": config["conversation"]}
+    if alsa:
+        validate_audio(config.get("audio"))
+        endpoint["audio"] = config["audio"]
+    return endpoint
+
+
 def settings(path: Path) -> dict:
     """Reject invalid settings before opening ALSA."""
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -63,30 +110,12 @@ def settings(path: Path) -> dict:
         config["ring"].setdefault("breath_ms", 1500)
         config["ring"].setdefault("breath_min_percent", 20)
     for section, keys in (("root", root),
-                          ("audio", {"device", "channel"}),
-                          ("speech", {"vad_aggressiveness", "silence_timeout_ms",
-                                      "min_speech_dbfs", "start_ms"}),
                           ("ring", {"colors", "breath_ms", "breath_min_percent"})):
         values = config if section == "root" else config[section]
         if not isinstance(values, dict) or set(values) != keys:
             raise ValueError(f"{section} requires exactly {', '.join(sorted(keys))}")
-    device = config["audio"]["device"]
-    if not isinstance(device, str) or not device.strip() or not device.isprintable():
-        raise ValueError("audio.device must be a printable ALSA device name")
-    if config["audio"]["channel"] not in ("left", "right"):
-        raise ValueError("audio.channel must be left or right")
-    mode = config["speech"]["vad_aggressiveness"]
-    if type(mode) is not int or not 0 <= mode <= 3:
-        raise ValueError("vad_aggressiveness must be an integer from 0 to 3")
-    level = config["speech"]["min_speech_dbfs"]
-    if type(level) not in (int, float) or not -90 <= level <= 0:
-        raise ValueError("min_speech_dbfs must be a number from -90 to 0")
-    start = config["speech"]["start_ms"]
-    if type(start) is not int or not 10 <= start <= 500 or start % WINDOW_MS:
-        raise ValueError("start_ms must be 10–500 in 10 ms steps")
-    ms = config["speech"]["silence_timeout_ms"]
-    if type(ms) is not int or not 10 <= ms <= 20000 or ms % WINDOW_MS:
-        raise ValueError("silence_timeout_ms must be 10–20000 in 10 ms steps")
+    validate_audio(config["audio"])
+    validate_speech(config["speech"])
     for key, low, high in (("breath_ms", 1000, 10000), ("breath_min_percent", 1, 100)):
         value = config["ring"][key]
         if type(value) is not int or not low <= value <= high:

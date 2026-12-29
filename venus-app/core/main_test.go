@@ -52,6 +52,7 @@ func TestEmbeddedPage(t *testing.T) {
 }
 
 func TestRouteBoundaries(t *testing.T) {
+	t.Setenv("VENUS_VOICE_TOKEN", "")
 	if got := request("GET", "/ws/voice").Code; got != http.StatusNotFound {
 		t.Errorf("GET /ws/voice = %d, want 404", got)
 	}
