@@ -13,7 +13,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { PARTY_HOURS } from './party.js';
-import { REBUZZ_GAP_MS, rebuzzLeftMs } from './visit.js';
+import { REBUZZ_GAP_MS, WELCOME_WINDOW_MS, rebuzzLeftMs } from './visit.js';
 import { GUEST_MAX, nameKey, nameMatches, validGuestHours } from './guests.js';
 import { randomId } from './sign.js';
 
@@ -128,6 +128,17 @@ export class House extends DurableObject {
     if (prev.lastBuzzAt) visit.lastBuzzAt = prev.lastBuzzAt;
     else delete visit.lastBuzzAt;
     await this.ctx.storage.put(`visit:${id}`, visit);
+  }
+
+  // Visitors let in recently who haven't been welcomed on the wall yet,
+  // earliest first. With claim, also marks them welcomed, so the next time the
+  // door opens they aren't greeted again.
+  async arrivals(claim, now = Date.now()) {
+    const visits = [...(await this.ctx.storage.list({ prefix: 'visit:' }))]
+      .filter(([, v]) => v.status === 'approved' && !v.welcomedAt && now - v.approvedAt <= WELCOME_WINDOW_MS)
+      .sort(([, a], [, b]) => a.approvedAt - b.approvedAt);
+    if (claim) for (const [key, v] of visits) await this.ctx.storage.put(key, { ...v, welcomedAt: now });
+    return visits.map(([, v]) => v.name);
   }
 
   wake(id) {

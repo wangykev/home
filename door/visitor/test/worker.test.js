@@ -4,7 +4,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { makeHouseNamespace } from './support/fake-house.js';
-import { cleanName, VISIT_WINDOW_MS, REBUZZ_WINDOW_MS, REBUZZ_MAX, REBUZZ_GAP_MS } from '../src/visit.js';
+import { cleanName, WELCOME_WINDOW_MS, VISIT_WINDOW_MS, REBUZZ_WINDOW_MS, REBUZZ_MAX, REBUZZ_GAP_MS } from '../src/visit.js';
 import { sign, verify } from '../src/sign.js';
 import { nameMatches, splitNames, GUEST_MAX } from '../src/guests.js';
 
@@ -828,3 +828,32 @@ test('the guest list API rejects bad requests', async () => {
   assert.equal(storedGuests().length, 0);
 });
 
+// ---------------------------------------------------------------- arrivals ---
+
+const arrivals = async (method) =>
+  (await req('/api/arrivals', { method, headers: { Authorization: `Bearer ${env.HA_API_TOKEN}` } })).json();
+
+test('the arrivals API is invisible without the Home Assistant token', async () => {
+  assert.equal((await req('/api/arrivals')).status, 404);
+  assert.equal((await post('/api/arrivals')).status, 404);
+});
+
+test('a visitor is welcomed once, and only after being let in', async () => {
+  await visit('Alex');
+  assert.deepEqual(await arrivals('POST'), { count: 0, names: [], text: '' }, 'still waiting downstairs');
+  await post(linkPath(ntfyCalls()[0]));
+  assert.equal((await arrivals('GET')).count, 1);
+  assert.deepEqual(await arrivals('POST'), { count: 1, names: ['Alex'], text: 'WELCOME ALEX' }, 'GET does not use it up');
+  assert.equal((await arrivals('POST')).count, 0);
+});
+
+test('people let in around the same time are welcomed together, stale ones not at all', async () => {
+  const h = env.HOUSE.get();
+  const now = Date.now();
+  const add = (id, name, ago) =>
+    h.createVisit(id, { name, createdAt: now - ago, status: 'approved', approvedAt: now - ago, notified: [] });
+  await add('a', 'Sam', 1000);
+  await add('b', 'Alex', 60 * 1000);
+  await add('c', 'Late', WELCOME_WINDOW_MS + 1000);
+  assert.deepEqual((await arrivals('POST')).names, ['Alex', 'Sam']);
+});

@@ -1,0 +1,54 @@
+# Welcome guests on the split-flap wall when they come in the apartment door.
+#
+# A guest types their name at the lobby tag and is let in; the visitor site
+# (door/visitor/) remembers them. When the apartment door opens, this asks the
+# site who was let in during the last 10 minutes and hasn't been welcomed. If
+# there is anyone, the wall shows "WELCOME ALEX" for 2 minutes. Residents coming
+# and going get nothing, because nobody is waiting to be welcomed.
+#
+# The Companion then puts back whatever was on the wall before. Starting an app
+# or sending a message ends the welcome early.
+#
+# Setup:
+#   1. Pair the door sensor and name it so its entity is
+#      binary_sensor.apartment_door, or change the entity below.
+#   2. Add door_arrivals_url and splitflap_message_url to secrets.yaml
+#      (see secrets.example.yaml). door_api_auth is shared with door.yaml.
+#
+# To test without a guest: Developer Tools -> Actions ->
+# rest_command.splitflap_welcome with text: "WELCOME ALEX".
+
+rest_command:
+  # Who to welcome. Marks them welcomed, so each guest is greeted once.
+  door_claim_arrivals:
+    url: !secret door_arrivals_url
+    method: POST
+    headers:
+      Authorization: !secret door_api_auth
+    timeout: 5
+
+  # `seconds` is what makes the Companion go back to what was showing.
+  splitflap_welcome:
+    url: !secret splitflap_message_url
+    method: POST
+    content_type: application/json
+    payload: "{{ {'text': text | string, 'seconds': 120} | to_json }}"
+    timeout: 5
+
+automation:
+  - id: welcome_guest_on_wall
+    alias: Welcome guests on the split-flap wall
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.apartment_door # EDIT: the door sensor
+        from: "off" # so a sensor coming back online doesn't count as opening
+        to: "on"
+    actions:
+      - action: rest_command.door_claim_arrivals
+        response_variable: arrivals
+      - condition: template
+        value_template: "{{ arrivals.status == 200 and arrivals.content.count > 0 }}"
+      - action: rest_command.splitflap_welcome
+        data:
+          text: "{{ arrivals.content.text }}"
