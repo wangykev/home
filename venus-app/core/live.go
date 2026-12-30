@@ -86,6 +86,7 @@ type lookup struct {
 	question string // Empty when only prices or standings are wanted.
 	symbols  []string
 	league   string
+	topic    string // A news rundown.
 }
 
 // parseLookup reads "PRICE: A B" or "SEARCH: question STOCKS: A B".
@@ -95,6 +96,10 @@ func parseLookup(reply string) (l lookup, ok bool) {
 		question, list, _ := strings.Cut(rest, "STOCKS:")
 		l = lookup{question: strings.TrimSpace(question), symbols: parseSymbols(list)}
 		return l, l.question != "" && len(l.question) <= maxQuestion
+	}
+	if _, rest, found := strings.Cut(reply, "NEWS:"); found {
+		l.topic = strings.Trim(strings.TrimSpace(rest), ".")
+		return l, feeds[l.topic] != nil
 	}
 	if _, rest, found := strings.Cut(reply, "STANDINGS:"); found {
 		for _, f := range strings.FieldsFunc(rest, func(r rune) bool { return r < 'A' || r > 'Z' }) {
@@ -190,10 +195,14 @@ type live struct {
 	quoteURL   string
 	tableURL   string
 	client     *http.Client
+
+	feeds      map[string][]feed
+	feedClient *http.Client // Holds no key, so it may follow redirects.
+	write      writer       // The everyday key, for wording a rundown.
 }
 
 func newLive(key, place string) *live {
-	return &live{key: key, place: place, searchURL: searchURL, quoteURL: quoteURL, tableURL: tableURL, client: &http.Client{
+	return &live{key: key, place: place, searchURL: searchURL, quoteURL: quoteURL, tableURL: tableURL, feeds: feeds, feedClient: &http.Client{Timeout: 5 * time.Second}, client: &http.Client{
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -202,6 +211,9 @@ func newLive(key, place string) *live {
 // style tells the everyday key what can be looked up.
 func (l *live) style(asked bool) string {
 	style := fmt.Sprintf(clockStyle, clock(l.place)) + priceStyle + tableStyle
+	if l.write != nil {
+		style += newsStyle
+	}
 	if l.key != "" {
 		style += searchStyle
 		if asked {

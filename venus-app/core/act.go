@@ -44,6 +44,14 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 	if asked && !canSearch {
 		return "", searchError{noSearch}
 	}
+	if topic := newsAsked(text); own && !asked && topic != "" && p.lookups.write != nil {
+		if answer, err := p.giveNews(ctx, x, topic, text); err == nil {
+			s.talk.note(text, answer, !x.Fresh)
+			return answer, nil
+		} else if !canSearch || ctx.Err() != nil {
+			return "", err
+		}
+	}
 	must := canSearch && (asked || own && changes(text))
 	reply, err := s.talk.askAs(ctx, text, !x.Fresh, style+p.lookups.style(asked))
 	if errors.Is(err, unavailable) && ctx.Err() == nil {
@@ -53,6 +61,18 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 		return "", err
 	}
 	need, ok := parseLookup(reply)
+	if ok && need.topic != "" && !asked {
+		answer, failed := p.giveNews(ctx, x, need.topic, text)
+		if failed == nil {
+			s.talk.amend(answer)
+			return answer, nil
+		}
+		if !canSearch || ctx.Err() != nil {
+			s.talk.undo()
+			return "", failed
+		}
+		need.question = text
+	}
 	if !ok && own && canSearch && !strings.Contains(reply, "DO:") && lacking(text, reply) {
 		must = true
 	}
@@ -122,6 +142,20 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 		s.talk.note(text, answer, !x.Fresh)
 	}
 	return answer, nil
+}
+
+func (p *panel) giveNews(ctx context.Context, x *exchange, topic, words string) (string, error) {
+	f, err := p.lookups.rundown(ctx, topic, words)
+	if err != nil {
+		p.hub.log("bad", "A news rundown failed: %v", err)
+		if errors.Is(err, noNews) {
+			err = searchError{err}
+		}
+		return "", err
+	}
+	p.hub.log("good", "Gave a news rundown")
+	x.Sources, x.Note, x.brief, x.live = f.sources, "News rundown", f.board, true
+	return f.text, nil
 }
 
 // answerOrAct handles everything that isn't about the board. Home Assistant

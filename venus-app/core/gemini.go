@@ -41,31 +41,52 @@ var quota = errors.New("rate limited")
 var denied = errors.New("check API key and project access")
 var blocked = errors.New("no complete answer")
 
+// writer words given material by given rules. It keeps line breaks.
+type writer func(ctx context.Context, rules, material string) (string, error)
+
+func geminiWriter(key string) writer {
+	client := &http.Client{
+		Timeout:       20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return func(ctx context.Context, rules, material string) (string, error) {
+		reply, err := generate(ctx, client, key, rules, []message{line("user", material)}, 1500)
+		if errors.Is(err, unavailable) && ctx.Err() == nil {
+			reply, err = generate(ctx, client, key, rules, []message{line("user", material)}, 1500) // Often only a moment.
+		}
+		return reply, err
+	}
+}
+
 func gemini(key string) responder {
 	client := &http.Client{
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return func(ctx context.Context, turns []message) (string, error) {
-		var result struct {
-			Candidates []struct {
-				Content      message
-				FinishReason string
-			}
-		}
-		err := geminiPost(ctx, client, geminiURL, key, map[string]any{
-			"systemInstruction": line("", instructions),
-			"contents":          turns,
-			"generationConfig":  map[string]any{"maxOutputTokens": 512},
-		}, &result)
-		if err != nil {
-			return "", err
-		}
-		if len(result.Candidates) == 0 || result.Candidates[0].FinishReason != "STOP" {
-			return "", blocked
-		}
-		return result.Candidates[0].Content.text(), nil
+		return generate(ctx, client, key, instructions, turns, 512)
 	}
+}
+
+func generate(ctx context.Context, client *http.Client, key, rules string, turns []message, most int) (string, error) {
+	var result struct {
+		Candidates []struct {
+			Content      message
+			FinishReason string
+		}
+	}
+	err := geminiPost(ctx, client, geminiURL, key, map[string]any{
+		"systemInstruction": line("", rules),
+		"contents":          turns,
+		"generationConfig":  map[string]any{"maxOutputTokens": most},
+	}, &result)
+	if err != nil {
+		return "", err
+	}
+	if len(result.Candidates) == 0 || result.Candidates[0].FinishReason != "STOP" {
+		return "", blocked
+	}
+	return result.Candidates[0].Content.text(), nil
 }
 
 // text joins the reply without the model's private thinking.

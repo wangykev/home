@@ -21,7 +21,7 @@ const STATES = {
 const STOCK = { idle: '#000000', listening: '#2684FF', capturing: '#0066FF', thinking: '#A855F7',
   speaking: '#22C55E', follow_up: '#38BDF8', muted: '#FF3030', error: '#FF9500' };
 const TRIES = ['What is the capital of France?', 'How long should I boil pasta?', 'Tell me a joke'];
-const LIVE_TRY = ['What’s the news today?', 'How did the stock market do today, and why?'];
+const LIVE_TRY = ['Give me a news rundown', 'How did the stock market do today, and why?'];
 const BOARD_TRY = 'Show me how long to boil pasta';
 
 let app = null;       // Last full state from Core.
@@ -211,7 +211,7 @@ function renderStatus() {
 
   const h = status.host;
   const rows = [['Gemini', app.demo && !app.real_chat ? 'Made-up answers' : app.chat ? 'Set up' : 'Not set up'],
-    ['Live answers', app.demo && !app.real_chat ? 'Off in the demo' : app.live ? 'Set up' : 'Not set up'],
+    ['Web search', app.demo && !app.real_chat ? 'Off in the demo' : app.live ? 'Set up' : 'Not set up'],
     ...(app.home ? [['Home Assistant', app.demo ? 'Pretend' : status.home === 'ok' ? 'Connected' : 'Problem', status.home !== 'ok']] : []),
     ['Board', app.demo ? 'Pretend' : app.board ? 'Set up' : 'Not set up'],
     ['Spoken requests', String(status.voice.turns)], ['Running for', span(h.uptime_s)]];
@@ -291,7 +291,7 @@ function turn(x, i) {
     meta.append(read);
   }
   const reply = [];
-  if (x.to !== 'board' || !x.board || x.queries) reply.push(el('div', { className: 'a', textContent: x.answer }));
+  if (x.to !== 'board' || !x.board || x.sources || x.queries) reply.push(el('div', { className: 'a', textContent: x.answer }));
   if (x.board) reply.push(flaps(center(x.board)));
   const link = (text, href) => el('a', { textContent: text, href, target: '_blank', rel: 'noopener noreferrer' });
   const row = (label, links) => links.length && reply.push(el('p', { className: 'from' }, el('span', { textContent: label }), ...links));

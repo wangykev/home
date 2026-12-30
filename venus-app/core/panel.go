@@ -146,7 +146,11 @@ func geminiFromEnv() responder {
 }
 
 func liveFromEnv() *live {
-	return newLive(keyFromEnv("VENUS_SEARCH_KEY_FILE"), strings.TrimSpace(os.Getenv("VENUS_PLACE")))
+	l := newLive(keyFromEnv("VENUS_SEARCH_KEY_FILE"), strings.TrimSpace(os.Getenv("VENUS_PLACE")))
+	if key := keyFromEnv("VENUS_GEMINI_KEY_FILE"); key != "" {
+		l.write = geminiWriter(key)
+	}
+	return l
 }
 
 func panelFromEnv() *panel {
@@ -436,6 +440,8 @@ func explain(err error) string {
 			return "Google refused the search key. Check the key and its project's billing."
 		case errors.Is(err, noSearch):
 			return "Web search isn't set up yet."
+		case errors.Is(err, noNews):
+			return "I couldn't get the news just now. Try again."
 		case errors.Is(err, noPrice):
 			return "I couldn't find that price just now."
 		case errors.Is(err, slow), errors.Is(err, context.DeadlineExceeded):

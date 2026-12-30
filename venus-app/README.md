@@ -106,12 +106,14 @@ for anything you don't use, because Core won't start if a listed file is missing
 | "What is Rivian at?", "How are the markets?" | The quote feed. No search | 1 s |
 | "Why did Rivian move today?" | The price at once, then a search for the reason | 1 s, then 4 s more |
 | "NBA standings", "How are the Warriors doing?" | The standings feed: NBA, WNBA, NFL, MLB, NHL. No search | 2 s |
-| "Tell me the news", "Did the Steelers win?" | A search | 5 s |
+| "Give me a news rundown", "Tech news" | Newsrooms' feeds, worded by the everyday key. No search | 2–7 s |
+| "Did the Steelers win?", "News about the storm" | A search | 5 s |
 | "I heard… Give me an analysis" | A search, with a longer answer | 7 s |
 | "Look up…", "Search for…", "Google…" | A search, always | 5 s |
 | Everything else | The everyday Gemini key alone | 1 s |
 
-The everyday key decides which of these a question needs. News and "who is the
+The everyday key decides which of these a question needs. Questions about one
+news story and "who is the
 president" style questions always search, and so does anything asking for an
 analysis, because Gemini answered some of those from old memory. An answer that
 skipped its search is never used. Reasons come from what the sources say and can differ between tries.
@@ -125,6 +127,12 @@ Prices come from Yahoo Finance and standings from ESPN, because search results
 disagree about them. Both feeds need no key, but they are unofficial and could
 stop working. Core then searches instead, and those figures may be slightly off. Core never runs
 commands from text it found on the web.
+
+A rundown takes the last 30 hours of articles from Google News, BBC, NPR, CBS,
+PBS, ABC, CNBC and ESPN, and Gemini picks and words about five stories. Each
+must name its article, or it's left out. It also covers world, US, business,
+tech and sports news, and ends with the markets when they were open. The feeds
+are in `core/news.go`.
 
 To get the early part of a slow answer, send `"stream": true` to `/api/ask`. The
 reply is then one JSON object per line: `{"early": "…"}` when there is one, then
