@@ -46,10 +46,13 @@ network is needed, and saved settings go to a temporary copy.
 (cd core && go run . --demo)
 ```
 
-Open <http://127.0.0.1:18100/>. A question containing "fail" shows the error state.
+Open <http://127.0.0.1:18100/>. A question containing "fail" shows the error state,
+and a board message containing "offline" shows a board failure.
 
 - **Talk** sends typed questions to Gemini. Each browser has its own
   conversation. It remembers four exchanges for five minutes.
+- **Home** shows the split-flap board, sends it messages and starts its time and
+  weather apps. See [the board](#split-flap-board).
 - **Activity** lists what Core did since it started, without questions or answers.
 - **Settings** edits `voice.local.yaml`. Voice reads it the next time it starts.
 - The ring follows Voice connected to this Core. The M6 foreground trials run
@@ -60,6 +63,8 @@ Conversations, activity and sign-ins are kept in RAM and end when Core restarts.
 | Variable | Purpose |
 | --- | --- |
 | `VENUS_GEMINI_KEY_FILE` | File with the Gemini key. Without it, Talk is off |
+| `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
+| `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board is off |
 | `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
 | `VENUS_WEB_PASSWORD_FILE` | File with the panel password, 8 characters or more |
 | `VENUS_WEB_ADDR` | Extra address for other devices, such as `0.0.0.0:8090`. Needs the password |
@@ -69,19 +74,63 @@ unreadable or short password file locks it. Keep `VENUS_LISTEN_ADDR` on
 loopback, because Voice needs it. The panel uses plain HTTP, so use it only on
 a network you trust, never through a router port forward.
 
-On the Pi, let systemd hand Core the two secret files. Run
+On the Pi, let systemd hand Core the secret files. Run
 `sudo systemctl edit venus-core` and add
 
 ```ini
 [Service]
 LoadCredential=gemini:/etc/venus/gemini.secret
 LoadCredential=panel:/etc/venus/panel.secret
+LoadCredential=home:/etc/venus/home.secret
 Environment=VENUS_GEMINI_KEY_FILE=%d/gemini
 Environment=VENUS_WEB_PASSWORD_FILE=%d/panel
+Environment=VENUS_HOME_URL=http://127.0.0.1:8123
+Environment=VENUS_HOME_TOKEN_FILE=%d/home
 Environment=VENUS_WEB_ADDR=0.0.0.0:8090
 ```
 
-Create both files as root with mode 0600, then restart Core.
+Create the files as root with mode 0600, then restart Core. Leave out the lines
+for anything you don't use, because Core won't start if a listed file is missing.
+
+### Split-flap board
+
+Core asks Home Assistant, which calls the Companion. The Companion stays the
+only program that writes to the flaps.
+
+1. Copy `homeassistant/packages/venus.yaml` to Home Assistant's `packages/`.
+2. Add the four `splitflap_*_url` entries from `secrets.example.yaml` to its
+   `secrets.yaml`, then restart it.
+3. In Home Assistant, add a user for Venus that isn't an administrator. Sign in
+   as it and create a long-lived access token under Profile, Security. Put it in
+   `/etc/venus/home.secret`.
+
+That key can control more than the board. Core only ever calls the four
+`venus_board_*` commands, but anyone who copies the key isn't limited to them.
+
+**Fixed words decide where a reply goes**, not Gemini. Gemini only writes the text.
+
+| Say | What happens |
+| --- | --- |
+| Show, display, pull up, bring up, put up … | On the board |
+| Put, post, write, stick, throw, pin, send or leave … on the board | On the board |
+| … on the board | On the board |
+| Show me that, put that on the board | The last answer, on the board |
+| Show and tell me …, tell me … and put it on the board | Both |
+| What's on the board? | Reads it out |
+| Take that down | Ends Venus's message and brings back what it covered |
+| Clear the board | Blanks it |
+| Anything else | Spoken, or shown in Talk when typed |
+
+"The board" can also be the wall, display, flaps or split-flap. Messages stay
+10 minutes unless you add a time, such as "for an hour". The time and the
+weather use the Companion's live apps. If the board fails, Venus says so and
+doesn't speak the text instead.
+
+The words are lists at the top of [route.go](core/route.go). Add new ones there,
+with an example in `TestRoutes`.
+
+Only typed questions use these rules so far. Voice doesn't send questions to
+this Core yet, and spoken replies need text to speech.
 
 ## M3 · Pi microphone test
 

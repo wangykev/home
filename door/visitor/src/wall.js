@@ -1,4 +1,4 @@
-// The welcome message for the split-flap wall upstairs: 3 lines of 15, capital
+// The welcome message for the split-flap wall upstairs: 3 lines of 16, capital
 // letters only. Whatever visitors typed has to come out readable, so this
 // tries the fullest version first and shortens it only as far as needed:
 //
@@ -12,7 +12,7 @@
 
 import { splitNames } from './guests.js';
 
-export const WALL_COLS = 15;
+export const WALL_COLS = 16;
 const NAME_LINES = 2; // under "WELCOME"
 const LIST_NAME_MAX = WALL_COLS - 2; // room for "& "
 

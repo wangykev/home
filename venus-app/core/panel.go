@@ -44,6 +44,7 @@ type panelConfig struct {
 	respond  responder
 	demo     bool
 	voiceDir string
+	wall     wall // The split-flap board, or nil.
 }
 
 type exchange struct {
@@ -52,6 +53,9 @@ type exchange struct {
 	Answer   string    `json:"answer"`
 	Millis   int64     `json:"ms"`
 	Fresh    bool      `json:"fresh"` // Started without earlier context.
+	To       string    `json:"to"`    // speak, board or both
+	Board    []string  `json:"board,omitempty"`
+	Note     string    `json:"note,omitempty"`
 }
 
 // session is one browser. Conversations stay in RAM and are never shared
@@ -64,6 +68,7 @@ type session struct {
 	seen       time.Time
 	lastAnswer time.Time
 	remembered int
+	lastText   string // The last answer, for "show me that".
 	exchanges  []exchange
 }
 
@@ -76,6 +81,7 @@ type panel struct {
 	panelConfig
 	hub     *hub
 	voice   *voiceFile
+	board   *board
 	digest  [32]byte
 	streams atomic.Int32
 
@@ -90,6 +96,7 @@ func newPanel(c panelConfig) *panel {
 	if c.voiceDir != "" {
 		p.voice = &voiceFile{dir: c.voiceDir}
 	}
+	p.board = newBoard(c.wall)
 	p.hub.log("info", "Core started")
 	return p
 }
@@ -111,7 +118,7 @@ func readSecret(variable string) (string, bool) {
 }
 
 func panelFromEnv() *panel {
-	c := panelConfig{voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
+	c := panelConfig{voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR"), wall: homeFromEnv()}
 	password, ok := readSecret("VENUS_WEB_PASSWORD_FILE")
 	if ok && password != "" && len(password) < minPassword {
 		log.Printf("The panel password needs at least %d characters.", minPassword)
@@ -286,6 +293,7 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	reply["remembered"] = s.current()
 	s.mu.Unlock()
 	reply["chat"] = p.respond != nil
+	reply["board"] = p.board != nil
 	reply["signed_in"] = p.password != ""
 	reply["status"] = p.status()
 	if p.voice != nil {
@@ -368,8 +376,17 @@ func (p *panel) logout(w http.ResponseWriter, r *http.Request, _ *session) {
 	send(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+var noGemini = errors.New("Gemini isn't set up")
+
 func explain(err error) string {
+	var onBoard boardError
 	switch {
+	case errors.As(err, &onBoard) && errors.Is(err, context.DeadlineExceeded):
+		return "The board took too long to answer. Try again."
+	case errors.As(err, &onBoard):
+		return onBoard.Error()
+	case errors.Is(err, noGemini):
+		return "Gemini isn't set up yet."
 	case errors.Is(err, quota):
 		return "Gemini's usage limit was reached. Wait a minute and try again."
 	case errors.Is(err, denied):
@@ -393,8 +410,8 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 	}
 	text := strings.TrimSpace(body.Text)
 	switch {
-	case p.respond == nil:
-		fail(w, http.StatusConflict, "Gemini isn't set up yet.")
+	case p.respond == nil && p.board == nil:
+		fail(w, http.StatusConflict, explain(noGemini))
 		return
 	case text == "":
 		fail(w, http.StatusBadRequest, "Type a question first.")
@@ -407,25 +424,28 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 		return
 	}
 	defer s.busy.Store(false)
-	// The server's normal write limit is shorter than Gemini's.
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	// The server's normal write limit is shorter than Gemini's and the board's.
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(50 * time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
 	s.mu.Lock()
 	fresh := s.current() == 0
 	s.mu.Unlock()
 	began := time.Now()
-	answer, err := s.talk.ask(ctx, text, !fresh)
+	done := exchange{At: began, Question: text, Fresh: fresh}
+	err := p.carryOut(ctx, s, &done)
 	if r.Context().Err() != nil {
 		return // Stopped by the person asking.
 	}
 	if err != nil {
-		p.hub.log("bad", "A typed question failed: %v", err)
+		if !errors.As(err, new(boardError)) {
+			p.hub.log("bad", "A typed question failed: %v", err)
+		}
 		fail(w, http.StatusBadGateway, explain(err))
 		return
 	}
-	done := exchange{began, text, answer, time.Since(began).Milliseconds(), fresh}
+	done.Millis = time.Since(began).Milliseconds()
 	s.mu.Lock()
 	s.lastAnswer, s.remembered = time.Now(), len(s.talk.history)/2
 	s.exchanges = append(s.exchanges, done)
@@ -449,7 +469,7 @@ func (p *panel) clear(w http.ResponseWriter, r *http.Request, s *session) {
 	defer s.busy.Store(false)
 	s.talk.history = nil
 	s.mu.Lock()
-	s.exchanges, s.remembered = nil, 0
+	s.exchanges, s.remembered, s.lastText = nil, 0, ""
 	s.mu.Unlock()
 	send(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -540,6 +560,8 @@ func (p *panel) mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/logout", p.guard(p.logout))
 	mux.HandleFunc("POST /api/ask", p.guard(p.ask))
 	mux.HandleFunc("POST /api/clear", p.guard(p.clear))
+	mux.HandleFunc("GET /api/board", p.guard(p.readBoard))
+	mux.HandleFunc("POST /api/board", p.guard(p.changeBoard))
 	mux.HandleFunc("PUT /api/settings", p.guard(p.saveSettings))
 }
 

@@ -121,6 +121,28 @@ button:disabled { opacity: .5; cursor: default; }
 .check { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; cursor: pointer; }
 input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
 
+/* Dark in both themes, like the real flaps. */
+.flaps { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; padding: 8px; max-width: 420px; background: #0c0d10; border-radius: 8px; }
+.flaps span {
+  aspect-ratio: 3 / 4; display: grid; place-items: center; color: #f4f1e6; border-radius: 2px; font: 600 clamp(.65rem, 2.6vw, 1rem)/1 ui-monospace, Consolas, monospace;
+  background: linear-gradient(#25282f 49%, #0c0d10 49% 51%, #1e2127 51%);
+}
+.flaps.wide { max-width: 640px; margin: 10px 0 20px; gap: 3px; padding: 10px; }
+.flaps.wide span { font-size: clamp(.8rem, 3.2vw, 1.5rem); }
+.flaps.draft span { color: #f4c66a; }
+.panel h2 { font-size: 1.1rem; font-weight: 650; }
+.panel h2.gap { margin-top: 32px; }
+.board-form { display: grid; gap: 6px; max-width: 640px; }
+.board-form label { font-weight: 550; }
+.board-form textarea { width: 100%; resize: vertical; padding: 9px 12px; border: 1px solid var(--soft); border-radius: 8px; background: var(--bg); }
+.board-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.board-row #board-send { margin-left: auto; }
+select { font: inherit; color: inherit; min-height: 40px; padding: 0 8px; border: 1px solid var(--soft); border-radius: 8px; background: var(--surface); max-width: 100%; }
+#board-note { min-height: 1.5em; margin: 6px 0; }
+.says div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 20px; padding: 10px 0; border-top: 1px solid var(--line); }
+.says dt { font-weight: 550; }
+.says dd { color: var(--soft); }
+
 .events { list-style: none; }
 .events li { display: grid; grid-template-columns: 84px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
 .events time { color: var(--soft); font-variant-numeric: tabular-nums; font-size: .92rem; }
@@ -161,7 +183,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 28px; marg
   .panel, .log { padding: 16px; }
   .panel.talk { padding: 0; }
   .composer { padding: 10px 12px 0; }
-  .composer textarea, .gate input { font-size: 16px; }
+  .composer textarea, .gate input, .board-form textarea, select { font-size: 16px; }
+  .tabs { overflow-x: auto; padding: 0 8px; }
+  .board-row #board-send { margin-left: 0; }
   .under { padding: 4px 12px; }
   .foot { padding: 8px 0; }
   .field { grid-template-columns: minmax(0, 1fr) auto; }

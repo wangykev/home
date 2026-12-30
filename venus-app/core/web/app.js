@@ -21,6 +21,7 @@ const STATES = {
 const STOCK = { idle: '#000000', listening: '#2684FF', capturing: '#0066FF', thinking: '#A855F7',
   speaking: '#22C55E', follow_up: '#38BDF8', muted: '#FF3030', error: '#FF9500' };
 const TRIES = ['What is the capital of France?', 'How long should I boil pasta?', 'Tell me a joke'];
+const BOARD_TRY = 'Show me how long to boil pasta';
 
 let app = null;       // Last full state from Core.
 let status = null;    // Live part of it.
@@ -71,13 +72,18 @@ async function boot() {
   $('gate').hidden = true;
   $('app').hidden = false;
   memoryEnds = app.remembered ? Date.now() + 300000 : 0;
-  $('composer').hidden = $('composer').nextElementSibling.hidden = !app.chat;
+  $('composer').hidden = $('composer').nextElementSibling.hidden = !canAsk();
+  $('board-on').hidden = !app.board;
+  $('board-off').hidden = !!app.board;
   if (!asking) renderLog();
   if (!draft || first) { draft = null; renderSettings(); }
   apply(app.status);
   listen();
   if (first) showTab(location.hash.slice(1) || 'talk', false);
 }
+
+// Board commands work without Gemini.
+const canAsk = () => app.chat || app.board;
 
 function gate(which) {
   $('app').hidden = true;
@@ -183,6 +189,7 @@ function renderStatus() {
 
   const h = status.host;
   const rows = [['Gemini', app.demo ? 'Made-up answers' : app.chat ? 'Set up' : 'Not set up'],
+    ['Board', app.demo ? 'Pretend' : app.board ? 'Set up' : 'Not set up'],
     ['Spoken requests', String(status.voice.turns)], ['Running for', span(h.uptime_s)]];
   if (h.temp_c !== undefined) rows.push(['Pi temperature', `${Math.round(h.temp_c)} °C`, h.temp_c >= 80]);
   if (h.load !== undefined) rows.push(['Load', h.load.toFixed(2)]);
@@ -234,7 +241,7 @@ function emptyLog() {
       el('p', {}, 'Save your Gemini API key in a file on the computer running Core, set ',
         el('code', { textContent: 'VENUS_GEMINI_KEY_FILE' }), ' to its path, then restart Core.'));
   }
-  const tries = el('div', { className: 'tries' }, ...TRIES.map(t => {
+  const tries = el('div', { className: 'tries' }, ...TRIES.slice(0, app.board ? 2 : 3).concat(app.board ? BOARD_TRY : []).map(t => {
     const b = el('button', { type: 'button', textContent: t });
     b.addEventListener('click', () => ask(t));
     return b;
@@ -253,14 +260,16 @@ function turn(x, i) {
     setTimeout(() => { copy.textContent = 'Copy'; }, 1600);
   });
   const meta = el('div', { className: 'meta' },
-    el('span', { textContent: `${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${(x.ms / 1000).toFixed(1)} s` }), copy);
+    el('span', { textContent: `${x.note ? x.note + ' · ' : ''}${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${(x.ms / 1000).toFixed(1)} s` }), copy);
   if (localVoice()) {
     const read = el('button', { type: 'button', className: 'quiet', textContent: 'Read aloud' });
     read.addEventListener('click', () => say(x.answer));
     meta.append(read);
   }
-  nodes.push(el('article', { className: 'turn' }, el('div', { className: 'q', textContent: x.question }),
-    el('div', { className: 'a', textContent: x.answer }), meta));
+  const reply = [];
+  if (x.to !== 'board' || !x.board) reply.push(el('div', { className: 'a', textContent: x.answer }));
+  if (x.board) reply.push(flaps(center(x.board)));
+  nodes.push(el('article', { className: 'turn' }, el('div', { className: 'q', textContent: x.question }), ...reply, meta));
   return nodes;
 }
 
@@ -289,7 +298,7 @@ function renderMemory() {
 
 async function ask(text) {
   text = text.trim();
-  if (!text || asking || !app.chat) return;
+  if (!text || asking || !canAsk()) return;
   hush();
   asking = new AbortController();
   $('send').hidden = true;
@@ -318,7 +327,7 @@ async function ask(text) {
     pending.replaceWith(...turn(res.exchange, app.exchanges.length - 1));
     answered = Date.now() + 2500;
     setTimeout(renderStatus, 2600);
-    if ($('speak').checked) say(res.exchange.answer);
+    if ($('speak').checked && res.exchange.to !== 'board') say(res.exchange.answer);
   } catch (err) {
     if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else again(err.message);
   } finally {
@@ -341,7 +350,7 @@ function fit() {
   q.style.height = Math.min(q.scrollHeight + 2, 160) + 'px';
   const over = bytes(q.value) - 2048;
   $('count').textContent = over > 0 ? `Too long by about ${over} characters` : '';
-  $('send').disabled = over > 0 || !q.value.trim() || !app?.chat;
+  $('send').disabled = over > 0 || !q.value.trim() || !app || !canAsk();
 }
 $('question').addEventListener('input', fit);
 $('question').addEventListener('keydown', e => {
@@ -388,6 +397,115 @@ function voicesReady() {
 if (window.speechSynthesis) speechSynthesis.addEventListener?.('voiceschanged', voicesReady);
 $('speak').checked = storage.get('venus-speak') === '1';
 $('speak').addEventListener('change', () => { storage.set('venus-speak', $('speak').checked ? '1' : '0'); if (!$('speak').checked) hush(); });
+
+/* ---------- board ---------- */
+
+const COLS = 16; // The board is 3 rows of 16. Same as boardCols in board.go.
+
+// Center lines the way the Companion does.
+function center(lines) {
+  const top = Math.floor((3 - lines.length) / 2);
+  return [0, 1, 2].map(i => {
+    const text = lines[i - top] || '';
+    return (' '.repeat(Math.floor((COLS - text.length) / 2)) + text).padEnd(COLS);
+  });
+}
+
+function flaps(rows, box = el('div', { className: 'flaps', role: 'img' })) {
+  const text = rows.map(r => r.trim()).filter(Boolean).join(' ');
+  box.setAttribute('aria-label', text ? `Board: ${text}` : 'The board is blank');
+  if (box.children.length !== 3 * COLS) box.replaceChildren(...Array.from({ length: 3 * COLS }, () => el('span')));
+  rows.forEach((row, r) => { for (let c = 0; c < COLS; c++) {
+    const cell = box.children[r * COLS + c], ch = (row[c] || ' ').trim();
+    if (cell.textContent !== ch) cell.textContent = ch;
+  } });
+  return box;
+}
+
+let boardNow = null;   // What Core last said is showing.
+let boardBusy = false;
+let previewLines = null;
+
+function renderBoard() {
+  if (!app?.board) return;
+  const v = boardNow;
+  flaps(previewLines ? center(previewLines) : v ? v.lines : ['', '', ''], $('board'));
+  $('board').classList.toggle('draft', !!previewLines);
+  let text = 'Checking the board…';
+  if (previewLines) text = 'Preview, not on the board yet';
+  else if (v?.problem) text = v.problem;
+  else if (v) {
+    const until = v.until && new Date(v.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    text = { blank: 'Blank', other: 'Showing a message from something else', app: `Showing the ${v.app} app`,
+      venus: until ? `Venus’s message, until ${until}` : 'Venus’s message, until something replaces it' }[v.source];
+  }
+  if ($('board-state').textContent !== text) $('board-state').textContent = text;
+  $('board-state').classList.toggle('error', !previewLines && !!v?.problem);
+  $('board-down').hidden = v?.source !== 'venus';
+  $('board-clear').disabled = boardBusy || v?.source === 'blank' && !v.problem;
+  for (const b of $('board-on').querySelectorAll('[data-do]:not(#board-clear)')) b.disabled = boardBusy;
+  $('board-send').disabled = boardBusy || !previewLines?.length;
+}
+
+let boardAsk = 0;
+async function pollBoard() {
+  if (!app?.board || app.lock || $('home').hidden || document.hidden || boardBusy) return;
+  const mine = ++boardAsk;
+  let next;
+  try { next = await call('GET', '/api/board'); } catch (err) { next = { lines: ['', '', ''], source: 'blank', problem: err.message }; }
+  if (mine === boardAsk && !boardBusy) { boardNow = next; renderBoard(); }
+}
+setInterval(pollBoard, 5000);
+document.addEventListener('visibilitychange', pollBoard);
+
+async function changeBoard(body, done) {
+  if (boardBusy) return;
+  boardBusy = true;
+  boardAsk++;
+  $('board-note').className = 'note';
+  $('board-note').textContent = 'Sending to the board…';
+  renderBoard();
+  try {
+    boardNow = await call('POST', '/api/board', body);
+    $('board-note').textContent = '';
+    done?.();
+  } catch (err) {
+    $('board-note').className = 'error';
+    $('board-note').textContent = err.message;
+  }
+  boardBusy = false;
+  renderBoard();
+}
+
+let previewTimer = 0;
+$('board-text').addEventListener('input', () => {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    const text = $('board-text').value;
+    let fit = null;
+    if (text.trim()) {
+      try { fit = await call('POST', '/api/board', { do: 'preview', text }); } catch { return; }
+    }
+    if (text !== $('board-text').value) return; // Typed on since.
+    previewLines = fit && fit.lines;
+    $('board-note').className = 'note';
+    $('board-note').textContent = fit?.cut ? 'Too long for the board, so it’s cut short.'
+      : fit && !fit.lines.length ? 'The board can’t show any of those characters.' : '';
+    renderBoard();
+  }, 150);
+});
+$('board-text').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$('board-send').disabled) $('board-form').requestSubmit(); }
+});
+$('board-form').addEventListener('submit', e => {
+  e.preventDefault();
+  changeBoard({ do: 'message', text: $('board-text').value, minutes: Number($('board-time').value) },
+    () => { $('board-text').value = ''; previewLines = null; });
+});
+$('board-on').addEventListener('click', e => {
+  const b = e.target.closest('[data-do]');
+  if (b) changeBoard({ do: b.dataset.do, text: b.dataset.text || '' });
+});
 
 /* ---------- settings ---------- */
 
@@ -504,7 +622,7 @@ $('settings-form').addEventListener('submit', async e => {
 
 /* ---------- tabs ---------- */
 
-const TABS = ['talk', 'activity', 'settings'];
+const TABS = ['talk', 'home', 'activity', 'settings'];
 function showTab(name, remember = true) {
   if (!TABS.includes(name)) name = 'talk';
   for (const t of TABS) {
@@ -514,6 +632,7 @@ function showTab(name, remember = true) {
   }
   if (remember) history.replaceState(null, '', '#' + name);
   if (name === 'talk') { fit(); toBottom(); }
+  if (name === 'home') { renderBoard(); pollBoard(); }
 }
 TABS.forEach((t, i) => {
   $('tab-' + t).addEventListener('click', () => showTab(t));

@@ -56,6 +56,7 @@
     <div class="work">
       <div class="tabs" role="tablist" aria-label="Sections">
         <button role="tab" id="tab-talk" aria-controls="talk" type="button">Talk</button>
+        <button role="tab" id="tab-home" aria-controls="home" type="button">Home</button>
         <button role="tab" id="tab-activity" aria-controls="activity" type="button">Activity</button>
         <button role="tab" id="tab-settings" aria-controls="settings" type="button">Settings</button>
       </div>
@@ -74,6 +75,50 @@
           <label class="check" id="speak-wrap" hidden><input id="speak" type="checkbox"> Read answers aloud</label>
           <button id="clear" class="quiet" type="button" hidden>Clear conversation</button>
         </div>
+      </section>
+
+      <section id="home" class="panel" role="tabpanel" aria-labelledby="tab-home" tabindex="-1" hidden>
+        <div id="board-off" class="lead" hidden>
+          <h2>The board isn’t connected yet</h2>
+          <p>Venus reaches the split-flap board through Home Assistant. Set <code>VENUS_HOME_URL</code> and <code>VENUS_HOME_TOKEN_FILE</code>, then restart Core. The README has the steps.</p>
+        </div>
+        <div id="board-on" hidden>
+          <h2>Split-flap board</h2>
+          <p id="board-state" class="note" role="status"></p>
+          <div id="board" class="flaps wide" role="img"></div>
+          <form id="board-form" class="board-form">
+            <label for="board-text">Message</label>
+            <textarea id="board-text" rows="2" maxlength="300" placeholder="Dinner at 7"></textarea>
+            <div class="board-row">
+              <label for="board-time">Keep it up</label>
+              <select id="board-time">
+                <option value="10">for 10 minutes</option>
+                <option value="30">for 30 minutes</option>
+                <option value="60">for 1 hour</option>
+                <option value="240">for 4 hours</option>
+                <option value="0">until something replaces it</option>
+              </select>
+              <button id="board-send" class="primary" type="submit" disabled>Put on the board</button>
+            </div>
+          </form>
+          <p id="board-note" class="note" role="status"></p>
+          <div class="board-row">
+            <button type="button" data-do="app" data-text="time">Show the time</button>
+            <button type="button" data-do="app" data-text="weather">Show the weather</button>
+            <button type="button" id="board-down" data-do="takedown" hidden>Take down message</button>
+            <button type="button" id="board-clear" data-do="clear">Clear the board</button>
+          </div>
+        </div>
+        <h2 class="gap">Where replies go</h2>
+        <p class="lead">These words put a reply on the board. Everything else is spoken, or shown in Talk when you type it.</p>
+        <dl class="says">
+          <div><dt>Show, display, pull up</dt><dd>“Show me the weather”</dd></div>
+          <div><dt>Put, post, write, stick, pin, send or leave … on the board</dt><dd>“Put goodnight on the board for an hour”</dd></div>
+          <div><dt>… on the board</dt><dd>“Weather tomorrow, on the board”</dd></div>
+          <div><dt>Show me that</dt><dd>Shows the last answer</dd></div>
+          <div><dt>Show and tell me</dt><dd>Does both</dd></div>
+          <div><dt>Take that down, clear the board</dt><dd>Removes Venus’s message, or blanks everything</dd></div>
+        </dl>
       </section>
 
       <section id="activity" class="panel" role="tabpanel" aria-labelledby="tab-activity" tabindex="-1" hidden>

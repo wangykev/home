@@ -114,6 +114,11 @@ type dialogue struct {
 }
 
 func (d *dialogue) ask(ctx context.Context, text string, follow bool) (string, error) {
+	return d.askAs(ctx, text, follow, "")
+}
+
+// askAs adds style to this request only. The conversation keeps the plain text.
+func (d *dialogue) askAs(ctx context.Context, text string, follow bool, style string) (string, error) {
 	if !follow {
 		d.history = nil
 	}
@@ -122,7 +127,11 @@ func (d *dialogue) ask(ctx context.Context, text string, follow bool) (string, e
 		return "", invalidVoice
 	}
 	turns := append(d.history, line("user", text))
-	reply, err := d.respond(ctx, turns)
+	sent := turns
+	if style != "" {
+		sent = append(append([]message(nil), turns[:len(turns)-1]...), line("user", text+style))
+	}
+	reply, err := d.respond(ctx, sent)
 	if err != nil {
 		return "", err
 	}
