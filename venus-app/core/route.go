@@ -383,6 +383,9 @@ func decide(text string) route {
 		rest = rest[rest.opens(audience):]
 		return finish(content(rest, w[0].key == "put", seconds, allCaps))
 	}
+	if it, ok := strings.CutSuffix(bare[min(1, len(bare)):].keys(), " up"); ok && w[0].key == "leave" && thatOne[it] {
+		return spoken // "Leave it up" is about what's there now.
+	}
 	if n := w.opens(putWords); n > 0 {
 		if onBoard {
 			rest := bare[min(n, len(bare)):]

@@ -17,7 +17,7 @@ import (
 )
 
 func echo(_ context.Context, turns []message) (string, error) {
-	last := turns[len(turns)-1].Parts[0].Text
+	last, _, _ := strings.Cut(turns[len(turns)-1].Parts[0].Text, "\n\n(")
 	if last == "fail" {
 		return "", quota
 	}
@@ -86,26 +86,33 @@ func TestPanelConversation(t *testing.T) {
 	if x := ask("two"); x["answer"] != "+two" || x["fresh"] != false {
 		t.Fatalf("follow-up = %v", x)
 	}
-	// A failure keeps the conversation.
+	// A failure keeps the conversation, and can be asked about.
 	if got := b.want(502, "POST", "/api/ask", `{"text":"fail"}`); !strings.Contains(got["error"].(string), "limit") {
 		t.Errorf("error = %v", got)
 	}
-	if x := ask("three"); x["answer"] != "++three" {
+	if x := ask("three"); x["answer"] != "+++three" {
 		t.Fatalf("after failure = %v", x)
 	}
-	// Five quiet minutes start over.
-	for _, s := range p.sessions {
-		s.lastAnswer = time.Now().Add(-contextLife - time.Second)
-	}
+	// Ten quiet minutes start over.
+	p.chat.last = time.Now().Add(-contextLife - time.Second)
 	if x := ask("four"); x["answer"] != "four" || x["fresh"] != true {
 		t.Fatalf("after a quiet spell = %v", x)
 	}
 	b.want(400, "POST", "/api/ask", `{"text":"  "}`)
 	b.want(400, "POST", "/api/ask", `{"text":"`+strings.Repeat("a", maxQuestion+1)+`"}`)
-	// Another browser sees none of it.
+	// Everyone shares it.
 	other := openPanel(t, p)
-	if got := other.want(200, "GET", "/api/state", ""); len(got["exchanges"].([]any)) != 0 {
-		t.Error("conversation leaked to another browser")
+	if got := other.want(200, "GET", "/api/state", ""); len(got["exchanges"].([]any)) != 4 || got["remembered"] != 1.0 || got["memory_ms"].(float64) < 590000 {
+		t.Errorf("another browser sees %v", got)
+	}
+	if x := other.want(200, "POST", "/api/ask", `{"text":"five"}`)["exchange"].(map[string]any); x["answer"] != "+five" {
+		t.Errorf("another browser's follow-up = %v", x)
+	}
+	if x := ask("Never mind."); x["answer"] != "Okay." {
+		t.Errorf("never mind = %v", x)
+	}
+	if x := ask("six"); x["answer"] != "six" || x["fresh"] != true {
+		t.Errorf("after never mind = %v", x)
 	}
 	b.want(200, "POST", "/api/clear", `{}`)
 	if got := b.want(200, "GET", "/api/state", ""); len(got["exchanges"].([]any)) != 0 {

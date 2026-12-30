@@ -32,7 +32,7 @@ const (
 		"such as PRICE: AAPL. For the US stock market as a whole use PRICE: ^GSPC ^DJI ^IXIC. "
 	searchStyle = "Only if a correct answer truly depends on something recent, such as news, why a price moved, recent sports results, weather, current events, a new release, or who holds a job, office, title or record now, " +
 		"reply only with SEARCH: and one complete question that makes sense by itself. If that is about a stock or market, add STOCKS: and its symbols, " +
-		"such as SEARCH: Why did Apple stock move today? STOCKS: AAPL. In those cases prefer SEARCH: over SAY: and over guessing, because your memory is out of date. Never search for something that happened years ago. "
+		"such as SEARCH: Why did Apple stock move today? STOCKS: AAPL. In those cases prefer SEARCH: over SAY: and over guessing, also when they follow up on news and the answer isn't in what was said, because your memory is out of date. Never search for something that happened years ago. "
 	askedStyle         = "They asked for a web search, so reply with SEARCH: this time. "
 	tableStyle         = "If they only want league standings, or a team's record or place, reply only with STANDINGS: and NBA, WNBA, NFL, MLB or NHL. "
 	searchInstructions = "You are Venus, a voice assistant. It is now %s. That date is real, even if it is later than your training data. " +
@@ -137,6 +137,8 @@ var (
 	recentWords = []string{" today ", " yesterday ", " tonight ", " last night ", " this morning ", " this week ", " this weekend ", " last week ", " just happened ", " latest ", " recently "}
 	unsure      = []string{" no record ", " not aware of ", " no information ", " dont have information ", " dont have any information ", " dont have access ", " dont have real time ", " dont have live ",
 		" cant confirm ", " cannot confirm ", " cant verify ", " havent heard ", " my last update ", " my knowledge ", " my training ", " cant look ", " cant check "}
+	// Said when the news Venus gave doesn't hold the answer.
+	untold     = []string{" havent named ", " hasnt named ", " not been named ", " havent been named ", " hasnt been named ", " havent said ", " hasnt said ", " no details ", " not mentioned ", " doesnt mention ", " dont mention ", " doesnt say ", " dont say ", " isnt specified ", " not specified "}
 	searchAsks = []string{" look it up ", " look that up ", " look this up ", " search for ", " search the ", " search online ", " search google ", " google it ", " google that "}
 	searchOpen = phrases("search", "google", "look up", "do a search", "do a google search")
 )
@@ -223,12 +225,15 @@ func (l *live) style(asked bool) string {
 	return strings.TrimSpace(style) + ")"
 }
 
-// search answers a question. words is how the person put it. The listener has
-// already been told the prices.
-func (l *live) search(ctx context.Context, question, words string, prices []quote) (finding, error) {
+// search answers a question. words is how the person put it, and known is what
+// they were told before. They have just been told the prices.
+func (l *live) search(ctx context.Context, question, words, known string, prices []quote) (finding, error) {
 	ask := question
 	if words != "" && words != question {
 		ask += "\n\n(Their own words: “" + words + "”)"
+	}
+	if known != "" {
+		ask += "\n\n(Earlier in this conversation:\n" + known + "\nIf the question continues from that, use it to work out what they mean, and give new details instead of repeating it. Otherwise ignore it.)"
 	}
 	if len(prices) > 0 {
 		ask += "\n\n(The listener has just heard this, straight from the market: “" + spoken(prices) + "” Carry on from there with the reasons. " +

@@ -80,11 +80,11 @@ func TestSearchMustSearch(t *testing.T) {
 	defer s.Close()
 	l := newLive("paid", "")
 	l.searchURL = s.URL
-	if got, err := l.search(context.Background(), "x", "", nil); err != nil || got.text != "Answer." || calls != 2 {
+	if got, err := l.search(context.Background(), "x", "", "", nil); err != nil || got.text != "Answer." || calls != 2 {
 		t.Errorf("retry = %v %v after %d", got, err, calls)
 	}
 	second = ""
-	if _, err := l.search(context.Background(), "x", "", nil); !errors.Is(err, blocked) || calls != 4 {
+	if _, err := l.search(context.Background(), "x", "", "", nil); !errors.Is(err, blocked) || calls != 4 {
 		t.Errorf("memory = %v after %d", err, calls)
 	}
 }
@@ -137,6 +137,9 @@ func TestLiveAnswers(t *testing.T) {
 	var everyday error
 	p := newPanel(panelConfig{lookups: l, wall: &demoWall{}, home: ha, respond: func(_ context.Context, turns []message) (string, error) {
 		q, style, _ := strings.Cut(turns[len(turns)-1].Parts[0].Text, "\n\n(")
+		if strings.HasPrefix("\n\n("+style, questionStyle) {
+			return q, nil
+		}
 		if !strings.Contains(style, "PRICE:") || !strings.Contains(style, "in Springfield") {
 			t.Errorf("%q wasn't offered a lookup: %s", q, style)
 		}
@@ -243,7 +246,7 @@ func TestLiveAnswers(t *testing.T) {
 	}
 	for code, want := range map[int]error{402: noCredit, 429: quota, 403: denied, 500: unavailable} {
 		status = code
-		if _, err := l.search(context.Background(), "x", "", nil); !errors.Is(err, want) || !errors.As(err, new(searchError)) {
+		if _, err := l.search(context.Background(), "x", "", "", nil); !errors.Is(err, want) || !errors.As(err, new(searchError)) {
 			t.Errorf("%d = %v", code, err)
 		}
 	}

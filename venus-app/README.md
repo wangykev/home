@@ -51,8 +51,8 @@ and a board message containing "offline" shows a board failure.
 Set `VENUS_GEMINI_KEY_FILE` too for real Gemini answers with the pretend home,
 and `VENUS_SEARCH_KEY_FILE` for live ones.
 
-- **Talk** sends typed questions to Gemini. Each browser has its own
-  conversation. It remembers four exchanges for five minutes.
+- **Talk** sends typed questions to Gemini. Every browser shares one
+  [conversation](#follow-up-questions).
 - **Home** shows the split-flap board, sends it messages and starts its time and
   weather apps. It also switches and dims lights. See [the board](#split-flap-board)
   and [devices](#lights-and-other-devices).
@@ -98,6 +98,33 @@ Environment=VENUS_WEB_ADDR=0.0.0.0:8090
 
 Create the files as root with mode 0600, then restart Core. Leave out the lines
 for anything you don't use, because Core won't start if a listed file is missing.
+
+### Follow-up questions
+
+Everyone shares one conversation. Venus remembers what it said and did until ten
+quiet minutes have passed, six questions at most. Whatever is on the board counts
+as something it said for as long as it's up, with the full answer behind it.
+
+| You say | Venus takes it as |
+| --- | --- |
+| “the trade”, “the Google one” | The thing you named, wherever it came up |
+| “the second one up there”, “what's on the board about?” | The board |
+| “Why?”, “who did it?”, “what about Tesla?” | The last thing it said, or the board if it's been quiet |
+| “the second one” | The second item in the latest list |
+| A complete question | A new topic |
+| “Change it to 8”, “add milk”, “keep it up longer” | A change to its own message on the board |
+| “Never mind”, “new topic” | The end of the conversation. The board stays up |
+
+If two meanings fit equally well, it asks. Core makes every change itself, so
+Venus can't say it changed something when it didn't. `memory.go` holds all of this.
+Voice sessions still keep their own short history until they use the same path.
+
+To check that Gemini still understands follow-ups, run this. It uses only the
+free key, with saved news, prices and searches, and takes about five minutes.
+
+```sh
+(cd core && VENUS_FOLLOWUPS=1 VENUS_GEMINI_KEY_FILE=... go test -run FollowUps -v .)
+```
 
 ### Live answers
 

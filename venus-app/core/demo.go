@@ -61,7 +61,8 @@ func demoAnswer(ctx context.Context, turns []message) (string, error) {
 	case <-time.After(900 * time.Millisecond):
 	}
 	q := strings.ToLower(turns[len(turns)-1].Parts[0].Text)
-	q, style, onBoard := strings.Cut(q, "\n\n(")
+	q, style, _ := strings.Cut(q, "\n\n(")
+	onBoard := strings.Contains(style, "split-flap board instead of speech")
 	switch {
 	case strings.Contains(style, "do: per command") && strings.Contains(q, "dark"):
 		return "DO: turn on the living room light", nil // A hint, not a command.

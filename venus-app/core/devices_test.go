@@ -114,7 +114,7 @@ func TestDevices(t *testing.T) {
 	p := newPanel(panelConfig{home: newHomeAssistant(s.URL, "key"), respond: func(_ context.Context, turns []message) (string, error) {
 		seen = append([]message(nil), turns...)
 		text, _, _ := strings.Cut(turns[len(turns)-1].Parts[0].Text, "\n\n(")
-		if strings.HasSuffix(turns[len(turns)-1].Parts[0].Text, wordsStyle) && text == "ramble" {
+		if strings.Contains(turns[len(turns)-1].Parts[0].Text, wordsStyle) && text == "ramble" {
 			return "It is already on.", nil
 		}
 		return gemini[text], nil

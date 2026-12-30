@@ -92,7 +92,7 @@ async function boot() {
   if (app.lock) { gate(app.lock); return; }
   $('gate').hidden = true;
   $('app').hidden = false;
-  memoryEnds = app.remembered ? Date.now() + 300000 : 0;
+  memoryEnds = app.remembered ? Date.now() + app.memory_ms : 0;
   $('composer').hidden = $('composer').nextElementSibling.hidden = !canAsk();
   $('board-on').hidden = !app.board;
   $('board-off').hidden = !!app.board;
@@ -174,8 +174,25 @@ function buildRing() {
   }
 }
 
+// Everyone shares one conversation, so other people's questions show up here.
+let catching = false;
+async function catchUp() {
+  if (asking || catching || !status || status.talk === app.talk) return;
+  catching = true;
+  try {
+    const next = await call('GET', '/api/state');
+    if (asking || next.lock) return;
+    app.exchanges = next.exchanges;
+    app.remembered = next.remembered;
+    app.talk = next.talk;
+    memoryEnds = next.remembered ? Date.now() + next.memory_ms : 0;
+    renderLog();
+  } catch { /* The next update tries again. */ } finally { catching = false; }
+}
+
 function apply(next) {
   status = next;
+  catchUp();
   renderStatus();
   renderEvents();
 }
@@ -320,8 +337,8 @@ function renderMemory() {
   if (memoryEnds && Date.now() > memoryEnds) { memoryEnds = 0; app.remembered = 0; }
   const n = app.remembered;
   $('memory').textContent = !app.chat ? '' : n
-    ? `Remembers your last ${n === 1 ? 'question' : n + ' questions'} for 5 minutes`
-    : app.exchanges.length ? 'Your next question starts fresh' : '';
+    ? `Remembers the last ${n === 1 ? 'question' : n + ' questions'} for 10 minutes`
+    : app.board ? 'Remembers what’s on the board' : app.exchanges.length ? 'Your next question starts fresh' : '';
 }
 
 async function ask(text) {
@@ -360,7 +377,9 @@ async function ask(text) {
     });
     app.exchanges.push(res.exchange);
     app.remembered = res.remembered;
-    memoryEnds = Date.now() + 300000;
+    memoryEnds = Date.now() + res.memory_ms;
+    // Someone else may have asked something in between.
+    if (res.talk === app.talk + 1) app.talk = res.talk;
     pending.replaceWith(...turn(res.exchange, app.exchanges.length - 1));
     answered = Date.now() + 2500;
     setTimeout(renderStatus, 2600);
@@ -376,6 +395,7 @@ async function ask(text) {
     renderStatus();
     renderMemory();
     toBottom();
+    catchUp();
     if (matchMedia('(hover: hover)').matches && !$('talk').hidden) $('question').focus();
   }
 }

@@ -14,8 +14,10 @@ const (
 	boardStyle = "\n\n(Write text for a split-flap board instead of speech. At most 3 short lines of 16 characters, about 40 characters in total. " +
 		"Only capital letters, digits and basic punctuation. Reply with the board text alone. If you can't answer, would need live information you don't have, " +
 		"or must ask something first, reply with SAY: and one spoken sentence instead.)"
-	putStyle     = "\n\n(They want this on the board. If it is a message, name, greeting or reminder, copy its words. If it asks for information, give the information.)"
-	shortenStyle = "Shorten this answer for the board and keep its main point: "
+	putStyle = "\n\n(They want this on the board. If it is a message, name, greeting or reminder, copy its words. If it asks for information, give the information. " +
+		"If it points at something from the conversation or the board, such as “the second one”, write that thing instead.)"
+	questionStyle = "\n\n(Don't answer. Rewrite what they said as one complete question for a web search that makes sense by itself, naming the people, companies or events they mean. Reply with that question alone.)"
+	shortenStyle  = "Shorten this answer for the board and keep its main point: "
 )
 
 var nothingYet = errors.New("There's no earlier answer to show yet.")
@@ -32,12 +34,12 @@ func (e homeError) Unwrap() error { return e.error }
 
 // think asks Gemini, and looks things up when the answer needs it. own is
 // whether the text is a question, rather than words to put on the board.
-func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style string, own bool) (string, error) {
+func (p *panel) think(ctx context.Context, x *exchange, text, style string, own bool) (string, error) {
 	if p.respond == nil {
 		return "", noGemini
 	}
 	if p.lookups == nil {
-		return s.talk.askAs(ctx, text, !x.Fresh, style)
+		return p.consult(ctx, x, text, style)
 	}
 	canSearch := p.lookups.key != ""
 	asked := own && wantsSearch(text)
@@ -46,16 +48,23 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 	}
 	if topic := newsAsked(text); own && !asked && topic != "" && p.lookups.write != nil {
 		if answer, err := p.giveNews(ctx, x, topic, text); err == nil {
-			s.talk.note(text, answer, !x.Fresh)
 			return answer, nil
 		} else if !canSearch || ctx.Err() != nil {
 			return "", err
 		}
 	}
-	must := canSearch && (asked || own && changes(text))
-	reply, err := s.talk.askAs(ctx, text, !x.Fresh, style+p.lookups.style(asked))
+	must, more := canSearch && (asked || own && changes(text)), false
+	if canSearch && own && !must && mentions(text, moreWords) {
+		if x.recall == nil {
+			r := p.recall(ctx)
+			x.recall = &r
+		}
+		more = x.recall.live() // More about the news has to come from the news.
+		must = more
+	}
+	reply, err := p.consult(ctx, x, text, style+p.lookups.style(asked || more))
 	if errors.Is(err, unavailable) && ctx.Err() == nil {
-		reply, err = s.talk.askAs(ctx, text, !x.Fresh, style+p.lookups.style(asked)) // Often only a moment.
+		reply, err = p.consult(ctx, x, text, style+p.lookups.style(asked || more)) // Often only a moment.
 	}
 	if err != nil && !(must && (errors.Is(err, quota) || errors.Is(err, unavailable))) {
 		return "", err
@@ -64,17 +73,21 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 	if ok && need.topic != "" && !asked {
 		answer, failed := p.giveNews(ctx, x, need.topic, text)
 		if failed == nil {
-			s.talk.amend(answer)
 			return answer, nil
 		}
 		if !canSearch || ctx.Err() != nil {
-			s.talk.undo()
 			return "", failed
 		}
 		need.question = text
 	}
-	if !ok && own && canSearch && !strings.Contains(reply, "DO:") && lacking(text, reply) {
+	if !ok && own && canSearch && !strings.Contains(reply, "DO:") && (lacking(text, reply) || x.recall.live() && mentions(reply, untold)) {
 		must = true
+	}
+	if must && !ok && err == nil && !strings.Contains(reply, "DO:") && x.recall.known() != "" {
+		// The search needs "the second one" spelled out.
+		if q, err := p.consult(ctx, x, text, questionStyle); err == nil && !orders(q) {
+			need.question, ok = strings.TrimSpace(strings.TrimPrefix(q, "SEARCH:")), true
+		}
 	}
 	garbled := !ok && strings.Contains(reply, "SEARCH:")
 	if canSearch && garbled || must && need.question == "" && !strings.Contains(reply, "DO:") {
@@ -82,7 +95,6 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 	}
 	if !ok {
 		if garbled || strings.Contains(reply, "PRICE:") || strings.Contains(reply, "STANDINGS:") {
-			s.talk.undo()
 			return "", searchError{noPrice}
 		}
 		return reply, nil
@@ -113,7 +125,7 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 			x.early(answer) // The search takes a few seconds. This is ready now.
 		}
 		var found finding
-		if found, failed = p.lookups.search(ctx, need.question, text, prices); failed == nil {
+		if found, failed = p.lookups.search(ctx, need.question, text, x.recall.known(), prices); failed == nil {
 			answer = strings.TrimSpace(answer + " " + found.text)
 			x.Sources, x.Queries, x.Note = append(x.Sources, found.sources...), found.queries, "Searched the web"
 			if found.board != "" {
@@ -130,17 +142,9 @@ func (p *panel) think(ctx context.Context, s *session, x *exchange, text, style 
 		failed = searchError{noPrice}
 	}
 	if failed != nil {
-		if err == nil {
-			s.talk.undo()
-		}
 		return "", failed
 	}
 	x.live = true
-	if err == nil {
-		s.talk.amend(answer)
-	} else {
-		s.talk.note(text, answer, !x.Fresh)
-	}
 	return answer, nil
 }
 
@@ -158,13 +162,41 @@ func (p *panel) giveNews(ctx context.Context, x *exchange, topic, words string) 
 	return f.text, nil
 }
 
+// orders reports a reply that is meant for Core, not for the listener.
+func orders(reply string) bool {
+	return strings.Contains(reply, "DO:") || strings.Contains(reply, "EDIT:") || strings.Contains(reply, "KEEP:")
+}
+
+// settle changes the board if that is what the answer asks for, and never lets
+// Gemini claim it did something itself.
+func (p *panel) settle(ctx context.Context, x *exchange, text, answer string) (string, error) {
+	if said, ok, err := p.changeMessage(ctx, x, answer); ok {
+		return said, err
+	}
+	if !claims(text, answer) {
+		return answer, nil
+	}
+	answer, err := p.consult(ctx, x, text, wordsStyle)
+	if err != nil {
+		return "", err
+	}
+	if claims(text, answer) || orders(answer) {
+		return "I can't do that, so nothing changed.", nil
+	}
+	return answer, nil
+}
+
 // answerOrAct handles everything that isn't about the board. Home Assistant
 // goes first, because it is quick, offline and exact. Gemini gets what it
 // doesn't recognize, and may turn "it's dark in here" into a plain command.
-func (p *panel) answerOrAct(ctx context.Context, s *session, x *exchange, text string) (string, error) {
-	think := func(style string) (string, error) { return p.think(ctx, s, x, text, style, true) }
+func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (string, error) {
+	think := func(style string) (string, error) { return p.think(ctx, x, text, style, true) }
 	if p.home == nil {
-		return think("")
+		answer, err := think("")
+		if err != nil || x.live {
+			return answer, err
+		}
+		return p.settle(ctx, x, text, answer)
 	}
 	act := func(sentence string) (string, error) {
 		said, err := p.home.run(ctx, sentence)
@@ -180,7 +212,6 @@ func (p *panel) answerOrAct(ctx context.Context, s *session, x *exchange, text s
 		// Without "could you please", which its sentences don't all allow.
 		var said string
 		if said, first = act(strings.TrimRight(w.raw(), "?!., ")); first == nil {
-			s.talk.note(text, said, !x.Fresh)
 			return said, nil
 		}
 		// Gemini can't help with a dead device, and would only repeat the command.
@@ -209,21 +240,19 @@ func (p *panel) answerOrAct(ctx context.Context, s *session, x *exchange, text s
 	if x.live {
 		return answer, nil
 	}
-	// Words before a command are dropped. They describe it as already done.
 	if !strings.Contains(answer, "DO:") {
-		return answer, nil
+		return p.settle(ctx, x, text, answer)
 	}
+	// Words before a command are dropped. They describe it as already done.
 	commands := strings.Split(answer, "DO:")[1:]
 	for _, c := range commands {
 		if !plainCommand(strings.TrimSpace(c)) {
-			s.talk.undo()
-			words, err := s.talk.askAs(ctx, text, len(s.talk.history) > 0, wordsStyle)
+			words, err := p.consult(ctx, x, text, wordsStyle)
 			if err != nil {
 				return "", err
 			}
-			if strings.Contains(words, "DO:") {
+			if orders(words) {
 				words = "I'm not sure what to change. Try naming the light."
-				s.talk.amend(words)
 			}
 			return words, nil
 		}
@@ -234,7 +263,6 @@ func (p *panel) answerOrAct(ctx context.Context, s *session, x *exchange, text s
 			for _, l := range list {
 				if l.Ready && !l.On && strings.Contains(strings.ToLower(c), strings.ToLower(l.Name)) {
 					reply := l.Name + " is already off."
-					s.talk.amend(reply)
 					return reply, nil
 				}
 			}
@@ -272,7 +300,6 @@ func (p *panel) answerOrAct(ctx context.Context, s *session, x *exchange, text s
 	if reply == "" {
 		reply = "I'm not sure which device you mean."
 	}
-	s.talk.amend(reply)
 	if failed != nil && len(said) == 1 {
 		return "", homeError{failed}
 	}
@@ -347,8 +374,12 @@ func count(n int, unit string) string {
 }
 
 // carryOut decides where a reply goes and puts it there. The caller owns
-// s.talk. x arrives with the question filled in.
-func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
+// p.chat.turn. x arrives with the question filled in.
+func (p *panel) carryOut(ctx context.Context, x *exchange) error {
+	if wantsToForget(x.Question) {
+		x.Answer, x.To, x.forget = "Okay.", "speak", true
+		return nil
+	}
 	r := decide(x.Question)
 	if r.board || r.kind == routeClear || r.kind == routeTakeDown || r.kind == routeRead {
 		if p.board == nil {
@@ -361,7 +392,12 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 	if r.board && !r.speak {
 		x.early = nil // Nothing is spoken.
 	}
-	say := func(text string) { x.Answer, x.To = text, "speak" }
+	say := func(text string) {
+		x.Answer, x.To = text, "speak"
+		if len(x.Board) > 0 {
+			x.To = "both" // It changed the board.
+		}
+	}
 	// put shows lines and fills in the reply.
 	put := func(lines []string) error {
 		if len(lines) == 0 {
@@ -379,7 +415,7 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 		}
 		return nil
 	}
-	ask := func(text, style string) (string, error) { return p.think(ctx, s, x, text, style, !r.put) }
+	ask := func(text, style string) (string, error) { return p.think(ctx, x, text, style, !r.put) }
 	// shorten fits an answer, asking Gemini only when it is too long.
 	shorten := func(answer string) []string {
 		lines, cut := fitBoard(answer)
@@ -443,10 +479,13 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 		x.Answer = r.text
 		return put(lines)
 	case routeRepeat:
-		s.mu.Lock()
-		last := s.lastText
-		x.brief = s.lastBrief
-		s.mu.Unlock()
+		p.chat.mu.Lock()
+		last := statement(p.chat.lastText)
+		x.brief = p.chat.lastBrief
+		if n := len(p.chat.turns); n > 0 {
+			x.live = p.chat.turns[n-1].live
+		}
+		p.chat.mu.Unlock()
 		if last == "" {
 			return boardError{nothingYet}
 		}
@@ -454,14 +493,12 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 		return put(shorten(last))
 	case routeAnswer:
 		if !r.board {
-			answer, err := p.answerOrAct(ctx, s, x, r.text)
+			answer, err := p.answerOrAct(ctx, x, r.text)
 			if err != nil {
 				return err
 			}
 			say(answer)
-			s.mu.Lock()
-			s.lastText, s.lastBrief = answer, x.brief
-			s.mu.Unlock()
+			x.repeatable = true
 			return nil
 		}
 		if r.put && p.respond == nil {
@@ -477,10 +514,14 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 			if err != nil {
 				return err
 			}
+			if !x.live {
+				if said, ok, err := p.changeMessage(ctx, x, answer); ok {
+					say(said)
+					return err
+				}
+			}
 			x.Answer, x.To = answer, "speak"
-			s.mu.Lock()
-			s.lastText, s.lastBrief = answer, x.brief
-			s.mu.Unlock()
+			x.repeatable = true
 			if err := put(shorten(answer)); err != nil {
 				x.Note = "Not on the board. " + err.Error() // The spoken half still works.
 			}
@@ -496,10 +537,15 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 		}
 		if x.live {
 			x.Answer = answer
-			s.mu.Lock()
-			s.lastText, s.lastBrief = answer, x.brief
-			s.mu.Unlock()
+			x.repeatable = true
 			return put(shorten(answer))
+		}
+		if _, text, ok := strings.Cut(answer, "EDIT:"); ok && r.put {
+			answer = strings.TrimSpace(strings.ReplaceAll(text, " / ", "\n")) // "Put X on the board" is a new message.
+		}
+		if said, ok, err := p.changeMessage(ctx, x, answer); ok {
+			say(said)
+			return err
 		}
 		if spoken, ok := strings.CutPrefix(answer, "SAY:"); ok {
 			say(strings.TrimSpace(spoken))
@@ -507,9 +553,7 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 			return nil
 		}
 		x.Answer = answer
-		s.mu.Lock()
-		s.lastText, s.lastBrief = answer, x.brief
-		s.mu.Unlock()
+		x.repeatable = true
 		lines, _ := fitBoard(answer)
 		return put(lines)
 	}

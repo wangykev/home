@@ -33,8 +33,8 @@ const (
 	maxSessions   = 50
 	maxStreams    = 32
 	minPassword   = 8
-	maxQuestion   = 2048 // bytes, the same limit as dialogue.ask
-	contextLife   = 5 * time.Minute
+	maxQuestion   = 2048             // bytes, the same limit as dialogue.ask
+	maxWait       = 20 * time.Second // For another answer to finish.
 	keepExchanges = 100
 )
 
@@ -65,21 +65,18 @@ type exchange struct {
 	brief string            // The answer in a few words, for the board.
 	live  bool              // Holds text from outside, which must never run a command.
 	early func(text string) // Gets the start of an answer whose rest is slow, or nil.
+
+	recall     *recall // What it could refer to, once looked up.
+	about      *shown  // What the board's message is about, if not this exchange.
+	said       string  // How to remember the answer, if not as written.
+	repeatable bool    // "Show me that" can mean this answer.
+	forget     bool    // Ends the conversation.
 }
 
-// session is one browser. Conversations stay in RAM and are never shared
-// between browsers.
+// session is one signed-in browser. They all share one conversation.
 type session struct {
-	busy atomic.Bool // Owns talk while a question runs.
-	talk dialogue
-
-	mu         sync.Mutex
-	seen       time.Time
-	lastAnswer time.Time
-	remembered int
-	lastText   string // The last answer, for "show me that".
-	lastBrief  string
-	exchanges  []exchange
+	mu   sync.Mutex
+	seen time.Time
 }
 
 type attempts struct {
@@ -90,6 +87,7 @@ type attempts struct {
 type panel struct {
 	panelConfig
 	hub     *hub
+	chat    *conversation
 	voice   *voiceFile
 	board   *board
 	home    *homeLink
@@ -102,7 +100,7 @@ type panel struct {
 }
 
 func newPanel(c panelConfig) *panel {
-	p := &panel{panelConfig: c, hub: newHub(), sessions: map[string]*session{}, failures: map[string]attempts{}}
+	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), sessions: map[string]*session{}, failures: map[string]attempts{}}
 	p.digest = sha256.Sum256([]byte(c.password))
 	if c.voiceDir != "" {
 		p.voice = &voiceFile{dir: c.voiceDir}
@@ -230,7 +228,7 @@ func (p *panel) start(w http.ResponseWriter) (*session, error) {
 		return nil, err
 	}
 	id := hex.EncodeToString(raw[:])
-	s := &session{seen: time.Now(), talk: dialogue{respond: p.respond}}
+	s := &session{seen: time.Now()}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.sessions) >= maxSessions {
@@ -306,11 +304,13 @@ type status struct {
 	Host   hostStats   `json:"host"`
 	Home   string      `json:"home,omitempty"` // "ok", or what is wrong.
 	Now    time.Time   `json:"now"`
+	Talk   int         `json:"talk"` // Changes when the conversation does.
 }
 
 func (p *panel) status() status {
 	voice, events := p.hub.snapshot()
-	return status{voice, events, readHost(), p.home.state(), time.Now()}
+	_, _, talk := p.chat.memory()
+	return status{voice, events, readHost(), p.home.state(), time.Now(), talk}
 }
 
 func (p *panel) state(w http.ResponseWriter, r *http.Request) {
@@ -327,10 +327,10 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.mu.Lock()
-	reply["exchanges"] = append([]exchange{}, s.exchanges...)
-	reply["remembered"] = s.current()
-	s.mu.Unlock()
+	reply["remembered"], reply["memory_ms"], reply["talk"] = p.chat.memory()
+	p.chat.mu.Lock()
+	reply["exchanges"] = append([]exchange{}, p.chat.exchanges...)
+	p.chat.mu.Unlock()
 	reply["chat"] = p.respond != nil
 	reply["live"] = p.lookups != nil && p.lookups.key != ""
 	reply["board"] = p.board != nil
@@ -347,14 +347,6 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	send(w, http.StatusOK, reply)
-}
-
-// current is how many exchanges the next question can refer to. Hold mu.
-func (s *session) current() int {
-	if time.Since(s.lastAnswer) > contextLife {
-		return 0
-	}
-	return s.remembered
 }
 
 func (p *panel) login(w http.ResponseWriter, r *http.Request) {
@@ -464,7 +456,7 @@ func explain(err error) string {
 	return "Gemini isn't answering right now. Try again."
 }
 
-func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
+func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
 		Text   string `json:"text"`
 		Stream bool   `json:"stream"` // Send the start of a slow answer first, on its own line.
@@ -483,19 +475,23 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 	case len(text) > maxQuestion:
 		fail(w, http.StatusBadRequest, "That question is too long. Shorten it and try again.")
 		return
-	case !s.busy.CompareAndSwap(false, true):
-		fail(w, http.StatusConflict, "Venus is still answering your last question.")
+	}
+	// The server's normal write limit is shorter than Gemini's and the board's.
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(maxWait + 50*time.Second))
+	select { // One request at a time, so each can build on the last.
+	case p.chat.turn <- struct{}{}:
+	case <-time.After(maxWait):
+		fail(w, http.StatusConflict, "Venus is still answering another question. Try again in a moment.")
+		return
+	case <-r.Context().Done():
 		return
 	}
-	defer s.busy.Store(false)
-	// The server's normal write limit is shorter than Gemini's and the board's.
-	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(50 * time.Second))
+	defer func() { <-p.chat.turn }()
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
-	s.mu.Lock()
-	fresh := s.current() == 0
-	s.mu.Unlock()
+	remembers, _, _ := p.chat.memory()
+	fresh := remembers == 0
 	began := time.Now()
 	done := exchange{At: began, Question: text, Fresh: fresh}
 	started := false
@@ -513,7 +509,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 		}
 		send(w, status, body)
 	}
-	err := p.carryOut(ctx, s, &done)
+	err := p.carryOut(ctx, &done)
 	if r.Context().Err() != nil {
 		return // Stopped by the person asking.
 	}
@@ -521,35 +517,30 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 		if !errors.As(err, new(boardError)) && !errors.As(err, new(homeError)) {
 			p.hub.log("bad", "A typed question failed: %v", err)
 		}
+		p.chat.record(done, explain(err))
 		finish(http.StatusBadGateway, map[string]string{"error": explain(err)})
 		return
 	}
 	done.Millis = time.Since(began).Milliseconds()
-	s.mu.Lock()
-	s.lastAnswer, s.remembered = time.Now(), len(s.talk.history)/2
-	s.exchanges = append(s.exchanges, done)
-	if len(s.exchanges) > keepExchanges {
-		s.exchanges = append([]exchange(nil), s.exchanges[1:]...)
-	}
-	remembered := s.remembered
-	s.mu.Unlock()
+	p.chat.record(done, "")
+	remembered, ms, talk := p.chat.memory()
 	p.hub.log("good", "Typed question answered in %.1f s", float64(done.Millis)/1000)
-	finish(http.StatusOK, map[string]any{"exchange": done, "remembered": remembered})
+	finish(http.StatusOK, map[string]any{"exchange": done, "remembered": remembered, "memory_ms": ms, "talk": talk})
 }
 
-func (p *panel) clear(w http.ResponseWriter, r *http.Request, s *session) {
+func (p *panel) clear(w http.ResponseWriter, r *http.Request, _ *session) {
 	if !receive(w, r, &struct{}{}) {
 		return
 	}
-	if !s.busy.CompareAndSwap(false, true) {
+	select {
+	case p.chat.turn <- struct{}{}:
+	default:
 		fail(w, http.StatusConflict, "Venus is still answering. Stop it first.")
 		return
 	}
-	defer s.busy.Store(false)
-	s.talk.history = nil
-	s.mu.Lock()
-	s.exchanges, s.remembered, s.lastText, s.lastBrief = nil, 0, "", ""
-	s.mu.Unlock()
+	defer func() { <-p.chat.turn }()
+	p.chat.clear()
+	p.hub.log("info", "Conversation cleared")
 	send(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
