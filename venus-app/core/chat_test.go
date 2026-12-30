@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -91,7 +92,7 @@ func TestChatDisconnectAndReset(t *testing.T) {
 			return "", ctx.Err()
 		}
 		return demoReply(ctx, turns)
-	}))
+	}, nil))
 	defer server.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Authorization": {"Bearer secret"}})
 	if err != nil {
@@ -127,7 +128,7 @@ func TestChatDisconnectAndReset(t *testing.T) {
 }
 
 func TestChatWaitsBeyondHelloDeadline(t *testing.T) {
-	server := httptest.NewServer(chatHandler("secret", demoReply))
+	server := httptest.NewServer(chatHandler("secret", demoReply, nil))
 	defer server.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"),
 		http.Header{"Authorization": {"Bearer secret"}})
@@ -170,5 +171,90 @@ func TestTypedChatRecoversAndKeepsSuccessfulTurns(t *testing.T) {
 	}
 	if !slices.Equal(calls, []int{1, 3, 3, 1}) || !strings.Contains(output.String(), unavailable.Error()) {
 		t.Fatalf("unexpected turn sizes %v or missing provider error", calls)
+	}
+}
+
+// slowSpeech gives one batch and a half, then waits for a stop if asked to.
+type slowSpeech struct {
+	hang bool
+	err  error
+}
+
+func (s slowSpeech) Synthesize(ctx context.Context, text string) (io.ReadCloser, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	r, w := io.Pipe()
+	go func() {
+		w.Write(make([]byte, speechBatch+speechBatch/2))
+		if s.hang {
+			<-ctx.Done()
+			w.CloseWithError(ctx.Err())
+		}
+		w.Close()
+	}()
+	return r, nil
+}
+
+func TestChatSpeech(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		voice  speechSynthesizer
+		asks   []string
+		ready  int
+		bytes  int
+		reason any
+	}{
+		{"spoken", slowSpeech{}, []string{"text", "tts"}, 2, speechBatch + speechBatch/2, nil},
+		{"stopped by reset", slowSpeech{hang: true}, []string{"text", "tts"}, 2, speechBatch, "stopped"},
+		{"no credit", slowSpeech{err: noSpeechCredit}, []string{"text", "tts"}, 2, 0, noSpeechCredit.Error()},
+		{"no provider", nil, []string{"text", "tts"}, 1, -1, nil},
+		{"not asked for", slowSpeech{}, []string{"text"}, 1, -1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(chatHandler("secret", demoReply, tc.voice))
+			defer server.Close()
+			ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Authorization": {"Bearer secret"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.Close()
+			ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+			var ready struct{ Capabilities []string }
+			ws.WriteJSON(map[string]any{"type": "hello", "version": 1, "capabilities": tc.asks})
+			if ws.ReadJSON(&ready) != nil || len(ready.Capabilities) != tc.ready {
+				t.Fatal("unexpected ready", ready)
+			}
+			ask := func(id string) {
+				t.Helper()
+				var done map[string]any
+				ws.WriteJSON(chatEvent{"ask", id, "wake_word", "first"})
+				if ws.ReadJSON(&done) != nil || done["type"] != "done" || done["answer"] == "" || (done["speech"] == true) != (tc.bytes >= 0) {
+					t.Fatal("unexpected answer", done)
+				}
+			}
+			ask(sid)
+			total := 0
+			for tc.bytes >= 0 {
+				kind, data, err := ws.ReadMessage()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kind == websocket.BinaryMessage {
+					total += len(data)
+					if tc.reason == "stopped" {
+						ws.WriteJSON(chatEvent{Type: "reset"})
+					}
+					continue
+				}
+				var end map[string]any
+				json.Unmarshal(data, &end)
+				if end["type"] != "tts_end" || end["session_id"] != sid || end["reason"] != tc.reason || total < tc.bytes {
+					t.Fatal("unexpected end", end, total)
+				}
+				break
+			}
+			ask(strings.Repeat("1", 32)) // The connection still answers.
+		})
 	}
 }

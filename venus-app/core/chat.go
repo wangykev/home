@@ -27,7 +27,46 @@ type chatEvent struct {
 	Text   string `json:"text"`
 }
 
-func chatHandler(token string, respond responder) http.HandlerFunc {
+const speechBatch = 3200             // 100 ms, under Voice's 4096-byte message limit.
+const maxSpeech = 4 * 60 * 16000 * 2 // Four minutes, longer than any allowed answer.
+
+// speak sends one answer's audio, then tts_end, even after a failure.
+func speak(ctx context.Context, c *websocket.Conn, voice speechSynthesizer, id, text string) error {
+	end := map[string]string{"type": "tts_end", "session_id": id}
+	send := func(kind int, data []byte) error {
+		c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		return c.WriteMessage(kind, data)
+	}
+	audio, err := voice.Synthesize(ctx, text)
+	if err == nil {
+		defer audio.Close()
+		batch := make([]byte, speechBatch)
+		for total := 0; err == nil && total < maxSpeech; {
+			var n int
+			n, err = io.ReadFull(audio, batch)
+			n -= n % 2
+			total += n
+			if n > 0 {
+				if e := send(websocket.BinaryMessage, batch[:n]); e != nil {
+					return e
+				}
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		end["reason"] = "stopped"
+	} else if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		end["reason"] = err.Error()
+	}
+	data, err := json.Marshal(end)
+	if err != nil {
+		return err
+	}
+	return send(websocket.TextMessage, data)
+}
+
+// voice is nil when Core has no speech provider. Voice must also ask for speech.
+func chatHandler(token string, respond responder, voice speechSynthesizer) http.HandlerFunc {
 	return voiceSocket(token, func(c *websocket.Conn) {
 		c.SetReadDeadline(time.Now().Add(3 * time.Second))
 		var hello struct {
@@ -36,8 +75,15 @@ func chatHandler(token string, respond responder) http.HandlerFunc {
 			Capabilities []string
 		}
 		if c.ReadJSON(&hello) != nil || hello.Type != "hello" || hello.Version != 1 ||
-			len(hello.Capabilities) != 1 || hello.Capabilities[0] != "text" {
+			len(hello.Capabilities) == 0 || len(hello.Capabilities) > 2 || hello.Capabilities[0] != "text" ||
+			(len(hello.Capabilities) == 2 && hello.Capabilities[1] != "tts") {
 			return
+		}
+		capabilities := []string{"text"}
+		if len(hello.Capabilities) == 1 {
+			voice = nil
+		} else if voice != nil {
+			capabilities = append(capabilities, "tts")
 		}
 		// The three-second deadline protects hello only. A foreground trial
 		// can wait for a wake for its entire duration. Voice pings every 3s.
@@ -53,7 +99,7 @@ func chatHandler(token string, respond responder) http.HandlerFunc {
 			return pong(data)
 		})
 		c.SetWriteDeadline(time.Now().Add(time.Second))
-		if c.WriteJSON(map[string]any{"type": "ready", "version": 1, "capabilities": hello.Capabilities}) != nil {
+		if c.WriteJSON(map[string]any{"type": "ready", "version": 1, "capabilities": capabilities}) != nil {
 			return
 		}
 
@@ -81,12 +127,17 @@ func chatHandler(token string, respond responder) http.HandlerFunc {
 		}()
 		d := dialogue{respond: respond}
 		last := ""
+		var early *chatEvent // Arrived during speech and stopped it.
 		for {
 			var m chatEvent
-			select {
-			case <-ctx.Done():
-				return
-			case m = <-events:
+			if early != nil {
+				m, early = *early, nil
+			} else {
+				select {
+				case <-ctx.Done():
+					return
+				case m = <-events:
+				}
 			}
 			if m.Type == "reset" {
 				d.history = nil
@@ -97,7 +148,7 @@ func chatHandler(token string, respond responder) http.HandlerFunc {
 				return
 			}
 			last = m.ID
-			reply := make(map[string]string)
+			reply := make(map[string]any)
 			reply["session_id"] = m.ID
 			answer, err := d.ask(ctx, m.Text, m.Reason == "follow_up")
 			if ctx.Err() != nil {
@@ -110,9 +161,30 @@ func chatHandler(token string, respond responder) http.HandlerFunc {
 			} else {
 				reply["type"] = "done"
 				reply["answer"] = answer
+				if voice != nil {
+					reply["speech"] = true
+				}
 			}
 			c.SetWriteDeadline(time.Now().Add(time.Second))
 			if c.WriteJSON(reply) != nil {
+				return
+			}
+			if reply["speech"] == nil {
+				continue
+			}
+			// The text is already with Voice, so a speech problem never loses an answer.
+			speech, stop := context.WithCancel(ctx)
+			sent := make(chan error, 1)
+			go func() { sent <- speak(speech, c, voice, m.ID, answer) }()
+			select {
+			case err = <-sent:
+			case next := <-events:
+				early = &next
+				stop()
+				err = <-sent
+			}
+			stop()
+			if err != nil {
 				return
 			}
 		}
@@ -132,6 +204,7 @@ func demoReply(_ context.Context, turns []message) (string, error) {
 
 func chatTrial(mode string, args []string) error {
 	var respond responder
+	var voice speechSynthesizer
 	script := "voice/session.py"
 	if mode == "--check-chat" {
 		respond = demoReply
@@ -153,7 +226,11 @@ func chatTrial(mode string, args []string) error {
 		if len(args) == 1 && args[0] == "--text" {
 			return typedChat(respond, os.Stdin, os.Stdout)
 		}
-		fmt.Println("Gemini 3.5 Flash-Lite | active transcripts and recent turns go to Google | terminal replies")
+		output := "terminal replies"
+		if voice = speechFromEnv(); voice != nil {
+			output = "answers go to ElevenLabs to be spoken"
+		}
+		fmt.Println("Gemini 3.5 Flash-Lite | active transcripts and recent turns go to Google | " + output)
 		args = append([]string{"--gemini"}, args...)
 	}
 
@@ -168,13 +245,15 @@ func chatTrial(mode string, args []string) error {
 	}
 	token := hex.EncodeToString(secret[:])
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /ws/voice", chatHandler(token, respond))
+	mux.HandleFunc("GET /ws/voice", chatHandler(token, respond, voice))
 	server := http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
 	defer server.Close()
 	go server.Serve(l)
 	child := exec.Command(".venv/bin/python", append([]string{"-B", script}, args...)...)
 	os.Unsetenv("GEMINI_API_KEY")
 	os.Unsetenv("GOOGLE_API_KEY")
+	os.Unsetenv("VENUS_ELEVENLABS_KEY_FILE")
+	os.Unsetenv("VENUS_ELEVENLABS_BACKUP_KEY_FILE")
 	child.Env = append(os.Environ(), "VENUS_VOICE_TOKEN="+token, "VENUS_CORE_WS=ws://"+l.Addr().String()+"/ws/voice")
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return child.Run()

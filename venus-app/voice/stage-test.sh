@@ -19,7 +19,7 @@ if [[ $mode == --check-link ]]; then
     forward=(-o ControlPath=none -o ExitOnForwardFailure=yes -R "127.0.0.1:18100:$VENUS_TEST_ADDR")
     files=(core_link.py pyproject.toml uv.lock)
 elif [[ $mode == --wake ]]; then
-    files+=(wake.py tests/test_wake.py session.py tests/test_session.py
+    files+=(wake.py tests/test_wake.py playback.py tests/test_playback.py session.py tests/test_session.py
             ring.py tests/test_ring.py core_link.py tests/test_core_link.py
             benchmark/handsfree.py benchmark/score.py benchmark/tune.py
             models/hey_venus.json models/hey_venus.tflite)

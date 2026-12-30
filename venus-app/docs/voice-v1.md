@@ -116,6 +116,23 @@ Core discards history when the socket closes. A failed request returns
 `cancel` with the matching ID and a short error code. Voice drops stale
 results and stops on disconnect. No automatic retries or device actions.
 
+### Spoken replies
+
+Voice asks for speech with `"capabilities":["text","tts"]`. Core answers with
+the same list, or `["text"]` when it has no speech key. With speech, `done`
+gains `"speech":true` and Core then sends the answer as binary mono S16_LE PCM
+at 16 kHz, up to 3200 bytes each, and one closing message.
+
+```json
+{"type":"done","session_id":"0123456789abcdef0123456789abcdef","answer":"Tokyo.","speech":true}
+{"type":"tts_end","session_id":"0123456789abcdef0123456789abcdef"}
+```
+
+`tts_end` always follows. A `reason` means the audio is missing or cut short.
+The answer text arrives first, so a speech failure never loses it. Voice opens
+follow-up when playback finishes. A `reset` or new `ask` during speech stops it.
+Voice drops audio for a turn it has already cancelled.
+
 ## Cancellation and recovery
 
 Either peer can send `{"type":"cancel","session_id":"0123456789abcdef0123456789abcdef","reason":"stop"}`.

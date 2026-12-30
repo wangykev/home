@@ -610,8 +610,29 @@ asking another question. Each reply opens eight seconds by default. After
 to allow more reading time, or use zero for a single turn. Ctrl+C stops the
 trial early. Follow-up speech can include other people within mic range.
 
-Answers are text only. Speech output, tools and device execution are outside
-this trial. Each turn uses one Gemini request. For a rate limit, check the
+#### Spoken answers
+
+Put an ElevenLabs API key with only Text to Speech access in
+`~/.venus/elevenlabs.key` on the Pi, readable only by you (`chmod 600`). Check
+the speaker first, then run `chat.sh --seconds 60` as above.
+
+A second key in `~/.venus/elevenlabs2.key` is optional. When ElevenLabs refuses
+the key in use, for spent credits or otherwise, Core says the same answer with
+the other one and stays on it until that one is refused too. Each run starts
+with the first key.
+
+```sh
+.venv/bin/python -B voice/playback.py --test
+```
+
+Answers then play in Jessica's voice, and their text goes to ElevenLabs. The
+speaker should be plugged into the ReSpeaker. For another output, add
+`--speaker NAME` to both commands (`aplay -L` lists names). Use
+`--speaker none` for text only. Set `VENUS_ELEVENLABS_VOICE` to another voice
+ID to change voices. Without a key, credit or a working speaker, answers still
+appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
+
+Tools and device execution are outside this trial. Each turn uses one Gemini request. For a rate limit, check the
 project dashboard and wait for quota. If Gemini returns HTTP 503, try again
 later. For a timeout or network error, check connectivity from the Pi.
 For an access error, verify the key

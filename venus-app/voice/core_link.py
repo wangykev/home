@@ -17,6 +17,7 @@ from websockets.exceptions import InvalidStatus, WebSocketException
 
 BATCH = 1600
 MAX_PENDING = 64  # Holds even the largest allowed pre-roll and onset burst.
+MAX_SPEECH = 4 * 60 * 16000 * 2  # Core's limit for one spoken reply.
 HELLO = {"type": "hello", "version": 1, "capabilities": ["pcm"], "muted": False, "available": True}
 READY = {"type": "ready", "version": 1, "capabilities": ["pcm"]}
 
@@ -48,6 +49,9 @@ class Channel:
         self.close_code = None
         self.reply = None
         self.turn = None
+        self.speaking = None  # The turn that incoming audio belongs to.
+        self.speech = bytearray()
+        self.speech_end = None
 
     def send(self, turn, kind, **fields):
         with self.lock:
@@ -55,7 +59,8 @@ class Channel:
                 return
             if kind == "reset":
                 self.pending.clear()
-                self.turn = self.reply = None
+                self.turn = self.reply = self.speech_end = None
+                self.speech.clear()
             elif kind in ("wake", "ask"):
                 self.turn, self.reply = turn, None
             elif kind == "cancel":
@@ -85,12 +90,40 @@ class Channel:
         return None
 
     def receive(self, raw):
-        reply = json.loads(raw) if isinstance(raw, str) else None
-        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done"):
+        if isinstance(raw, bytes):
+            with self.lock:
+                if self.speaking is None or len(raw) % 2 or len(self.speech) + len(raw) > MAX_SPEECH:
+                    raise ValueError("unexpected Core audio")
+                if self.speaking == self.turn:  # Otherwise it's the rest of a dropped reply.
+                    self.speech += raw
+            return
+        reply = json.loads(raw)
+        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end"):
             raise ValueError("unexpected Core response")
+        turn = reply.get("session_id")
         with self.lock:
-            if self.turn and self.turn == reply.get("session_id"):
+            if reply["type"] == "tts_end":
+                if turn is None or turn != self.speaking:
+                    raise ValueError("unexpected end of speech")
+                self.speaking = None
+                if turn == self.turn:
+                    self.speech_end = reply
+                return
+            if reply.get("speech") is True:
+                self.speaking = turn
+                self.speech_end = None
+                self.speech.clear()
+            if self.turn and self.turn == turn:
                 self.reply = reply
+
+    def audio(self, turn):
+        """Return the PCM that arrived since the last call, and tts_end once it's all here."""
+        with self.lock:
+            if self.turn != turn:
+                return b"", None
+            pcm = bytes(self.speech)
+            self.speech.clear()
+            return pcm, self.speech_end
 
     def result(self, turn):
         with self.lock:
@@ -105,14 +138,16 @@ class Channel:
             self.close_code = close_code
             self.pending.clear()
             self.reply = None
+            self.speech.clear()
 
 
 class Link:
     """Only this worker touches the socket. Capture never waits on network I/O."""
 
-    def __init__(self, speech=None):
+    def __init__(self, speech=None, spoken=False):
         self.url, self.token = credentials()
         self.speech = speech
+        self.spoken = spoken  # Ask for spoken replies. False again if Core has no voice.
         self.channel = None
         self.stop = Event()
         self.started = Event()
@@ -134,7 +169,7 @@ class Link:
         delay = 0.25
         profile = {"speech": self.speech} if self.speech else {}
         if self.speech == "gemini":
-            hello = {"type": "hello", "version": 1, "capabilities": ["text"]}
+            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.spoken}
             ready = dict(hello, type="ready")
             label = "text v1 | active transcripts to Gemini"
         else:
@@ -149,7 +184,10 @@ class Link:
                 ) as ws:
                     await asyncio.wait_for(ws.send(json.dumps(hello)), 1)
                     raw = await asyncio.wait_for(ws.recv(), 3)
-                    if not isinstance(raw, str) or json.loads(raw) != ready:
+                    reply = json.loads(raw) if isinstance(raw, str) else None
+                    if self.spoken and reply == dict(ready, capabilities=["text"]):
+                        self.spoken = False
+                    elif reply != ready:
                         raise ValueError("incompatible ready")
                     delay = 0.25
                     channel = Channel()
@@ -180,8 +218,8 @@ class Link:
 
 
 @contextmanager
-def connected(speech=None):
-    link = Link(speech)
+def connected(speech=None, spoken=False):
+    link = Link(speech, spoken)
     thread = Thread(target=lambda: asyncio.run(link.run()), name="venus-core", daemon=True)
     thread.start()
     try:

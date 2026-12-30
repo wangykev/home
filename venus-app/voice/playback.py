@@ -1,0 +1,76 @@
+"""Play one spoken reply through ALSA. Audio stays in RAM. Try --test for a short tone."""
+
+import argparse
+from math import pi, sin
+from queue import SimpleQueue
+from struct import pack
+import subprocess
+import sys
+from threading import Thread
+
+from main import SAMPLE_RATE
+
+# The ReSpeaker can cancel echo only from sound that it plays itself.
+DEFAULT_SPEAKER = "plughw:CARD=Array,DEV=0"
+
+
+class Playback:
+    """Never blocks the caller, which keeps draining the microphone."""
+
+    def __init__(self, device):
+        self.queue = SimpleQueue()
+        self.failed = False
+        # Raises FileNotFoundError without alsa-utils.
+        self.child = subprocess.Popen(
+            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "1"],
+            stdin=subprocess.PIPE)
+        self.thread = Thread(target=self._write, name="venus-speaker", daemon=True)
+        self.thread.start()
+
+    def _write(self):
+        try:
+            while (pcm := self.queue.get()) is not None:
+                self.child.stdin.write(pcm)
+            self.child.stdin.close()  # aplay exits after the last sample.
+        except OSError:
+            self.failed = True
+        if self.child.wait() != 0:
+            self.failed = True
+
+    def feed(self, pcm):
+        self.queue.put(pcm)
+
+    def finish(self):
+        self.queue.put(None)
+
+    def done(self):
+        return not self.thread.is_alive()
+
+    def stop(self):
+        self.child.terminate()
+        self.queue.put(None)
+        self.thread.join(timeout=1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test", action="store_true", required=True)
+    parser.add_argument("--speaker", default=DEFAULT_SPEAKER)
+    args = parser.parse_args()
+    try:
+        sound = Playback(args.speaker)
+    except FileNotFoundError:
+        parser.error("aplay is missing. Install alsa-utils on the Pi.")
+    sound.feed(b"".join(pack("<h", int(3000 * sin(2 * pi * 440 * n / SAMPLE_RATE))) for n in range(SAMPLE_RATE)))
+    sound.finish()
+    sound.thread.join(timeout=5)
+    if sound.failed or not sound.done():
+        sound.stop()
+        print(f"Could not play on {args.speaker}. List outputs with: aplay -L", file=sys.stderr)
+        return 1
+    print(f"Played a one-second tone on {args.speaker}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

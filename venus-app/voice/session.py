@@ -11,6 +11,7 @@ import yaml
 from core_link import BATCH, connected
 from main import CaptureBuffer, FRAMES_PER_SECOND, WINDOW, WINDOW_MS, capture
 from meter import SpeechDetector, swatch
+from playback import DEFAULT_SPEAKER
 from ring import session_ring
 from voice_config import default_config, settings, validate_conversation, validate_speech
 from wake import Detector, load_model
@@ -188,7 +189,8 @@ def run(config, detector, seconds, show=None, link=None, whisper=None):
     mode = "active speech to Core" if link else "RAM only"
     output = "local Whisper · terminal text only" if whisper else "silent mock reply"
     if whisper and whisper.chat:
-        mode, output = "local audio", "completed transcripts to Gemini · terminal replies"
+        mode, output = "local audio", "completed transcripts to Gemini · " + (
+            "spoken replies" if whisper.play else "terminal replies")
     print(f"Starting mic for {seconds}s | {mode} | {output} | Ctrl+C to stop")
     notify("IDLE", "say Hey Venus")
     try:
@@ -222,8 +224,10 @@ def main():
     parser.add_argument("--ring", action="store_true", help="drive the ReSpeaker LEDs during capture")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--whisper", action="store_true", help="transcribe after wake on the Pi")
-    output.add_argument("--gemini", action="store_true", help="local Whisper and text replies via foreground Core")
+    output.add_argument("--gemini", action="store_true", help="local Whisper and replies via foreground Core")
     output.add_argument("--core", action="store_true", help="send active turns to development Core")
+    parser.add_argument("--speaker", default=DEFAULT_SPEAKER,
+                        help="ALSA output for --gemini, or none for text only")
     parser.add_argument("--config", type=Path, default=default_config())
     parser.add_argument("--silence-ms", type=int, help="temporary end pause in 10 ms steps")
     parser.add_argument("--min-dbfs", type=int, help="temporary speech level floor")
@@ -265,7 +269,8 @@ def main():
             recognition = nullcontext()
             if args.whisper or args.gemini:
                 from benchmark.handsfree import local_whisper
-                recognition = local_whisper(chat=args.gemini)
+                recognition = local_whisper(
+                    chat=args.gemini, speaker=None if args.speaker == "none" else args.speaker)
             with recognition as whisper, connection as link, lights as show:
                 return run(config, detector, args.seconds, show, link=link, whisper=whisper)
     except KeyboardInterrupt:

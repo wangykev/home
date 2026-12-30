@@ -8,8 +8,11 @@ from .tune import recognize, resident
 
 
 class HandsFree:
-    def __init__(self, submit, chat=None):
+    def __init__(self, submit, chat=None, play=None):
         self.chat = chat
+        self.play = play  # Opens the speaker for one reply.
+        self.sound = None
+        self.speaking = False
         self.awaiting = None
         self.active = False
         self.decode = submit
@@ -29,11 +32,15 @@ class HandsFree:
             if self.chat.failed:
                 raise RuntimeError("Conversation link lost. Restart the foreground trial.")
             if self.active and session.state == "IDLE":
-                self.chat.send(None, "reset")
+                self.hush()
+                self.chat.send(None, "reset")  # Also stops Core sending speech.
                 self.active = False
                 self.awaiting = None
             if self.awaiting:
                 self.receive(session, frame)
+                return
+            if self.speaking:
+                self.speak(session, frame)
                 return
         if self.pending is None:
             session.feed(frame)
@@ -77,17 +84,69 @@ class HandsFree:
             session.cancel(reply.get("reason", "Core cancelled"))
             return
         print(f"       VENUS      {answer}", flush=True)
-        session.finish_turn()
+        if self.play is None or reply.get("speech") is not True:
+            session.finish_turn()
+            return
+        self.speaking = True
+        self.ended = False
+        self.received = 0
+        self.asked = monotonic()
+        session.reply_started(session.turn)
+
+    def hush(self):
+        if self.sound:
+            self.sound.stop()
+        self.sound = None
+        self.speaking = False
+
+    def speak(self, session, frame):
+        """Pass audio on as it arrives. The answer is already on screen if this fails."""
+        session.feed(frame, draining=True)  # Venus must not hear herself.
+        pcm, end = self.chat.audio(session.turn)
+        problem = None
+        if pcm:
+            if self.sound is None:
+                try:
+                    self.sound = self.play()
+                except OSError as error:
+                    problem = f"could not open the speaker ({type(error).__name__})"
+                print(f"       VOICE      first audio after {1000 * (monotonic() - self.asked):.0f} ms", flush=True)
+            if self.sound:
+                self.sound.feed(pcm)
+            self.received += len(pcm)
+        if end and not self.ended:
+            self.ended = True
+            if end.get("reason"):
+                print(f"       VOICE      stopped: {end['reason']}", flush=True)
+            if self.sound:
+                self.sound.finish()
+        if self.sound and self.sound.done() and self.sound.failed:
+            problem = "speaker failed. Try voice/playback.py --test"
+        # Allow for the length of the audio plus 15 s for a stalled provider or speaker.
+        elif monotonic() - self.asked > 15 + self.received / 32000:
+            problem = "timed out"
+        if problem:
+            print(f"       VOICE      {problem}", flush=True)
+        elif not self.ended or (self.sound and not self.sound.done()):
+            return
+        self.hush()
+        session.playback_done(session.turn)
 
 
 @contextmanager
-def local_whisper(*, chat=False):
+def local_whisper(*, chat=False, speaker=None):
     from core_link import connected
+    from playback import Playback
 
-    connection = connected("gemini") if chat else nullcontext()
+    connection = connected("gemini", spoken=speaker is not None) if chat else nullcontext()
     # Exit in reverse order so Ctrl+C stops the child before joining the pipe reader.
     with ThreadPoolExecutor(max_workers=1) as pool, resident() as worker, connection as link:
         def submit(pcm):
             return pool.submit(recognize, worker, pcm, "medium", 4, alarm=False)
 
-        yield HandsFree(submit, link.channel if link else None)
+        play = (lambda: Playback(speaker)) if link and link.spoken else None
+        whisper = HandsFree(submit, link.channel if link else None, play)
+        try:
+            yield whisper
+        finally:
+            whisper.hush()

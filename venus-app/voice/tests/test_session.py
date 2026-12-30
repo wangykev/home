@@ -333,3 +333,93 @@ def test_gemini_requires_explicit_exclusive_mode(cli):
                   ["--seconds", "5", "--core", "--gemini"]):
         with pytest.raises(SystemExit):
             cli(session, *flags)
+
+
+class FakeSound:
+    def __init__(self):
+        self.pcm, self.finished, self.stopped, self.failed, self.over = b"", False, False, False, False
+
+    def feed(self, pcm):
+        self.pcm += pcm
+
+    def finish(self):
+        self.finished = True
+
+    def stop(self):
+        self.stopped = True
+
+    def done(self):
+        return self.over
+
+
+@pytest.fixture
+def spoken(make_session):
+    """A turn whose answer has arrived and is about to be spoken."""
+    wire, future, sounds = Channel(), Future(), []
+
+    def play():
+        sounds.append(FakeSound())
+        return sounds[-1]
+
+    whisper = HandsFree(lambda _: future, wire, play)
+    s = make_session(follow_up_seconds=1)
+    s.on_audio = whisper.submit
+    feed(s, wake=True)
+    speak(s)
+    turn = finish(s)
+    future.set_result(("Name a city", 100, 0, 0))
+    whisper.feed(s, QUIET)
+    wire.take()
+    wire.receive(json.dumps(dict(type="done", session_id=turn, answer="Paris", speech=True)))
+    whisper.feed(s, QUIET)
+    assert s.state == "SPEAKING" and not sounds
+    return SimpleNamespace(wire=wire, whisper=whisper, s=s, turn=turn, sounds=sounds,
+                           end=lambda **why: wire.receive(json.dumps(dict(type="tts_end", session_id=turn, **why))))
+
+
+def test_follow_up_opens_only_after_playback(spoken):
+    r = spoken
+    r.wire.receive(b"ab")
+    r.whisper.feed(r.s, LOUD)
+    r.wire.receive(b"cd")
+    r.end()
+    r.whisper.feed(r.s, LOUD)
+    [sound] = r.sounds
+    assert sound.pcm == b"abcd" and sound.finished
+    for _ in range(FRAMES_PER_SECOND):
+        r.whisper.feed(r.s, LOUD)  # Venus's own voice in the mic.
+    assert r.s.state == "SPEAKING" and not r.s.buffer
+    sound.over = True
+    r.whisper.feed(r.s, QUIET)
+    assert r.s.state == "FOLLOW_UP"
+
+
+@pytest.mark.parametrize("problem", ["credit", "speaker", "stall"])
+def test_speech_problems_keep_the_conversation(spoken, monkeypatch, capsys, problem):
+    r = spoken
+    if problem == "credit":
+        r.end(reason="ElevenLabs credits used up")
+    elif problem == "speaker":
+        r.wire.receive(b"ab")
+        r.whisper.feed(r.s, QUIET)
+        r.sounds[0].over = r.sounds[0].failed = True
+    else:
+        now = r.whisper.asked
+        monkeypatch.setattr("benchmark.handsfree.monotonic", lambda: now + 16)
+    r.whisper.feed(r.s, QUIET)
+    assert r.s.state == "FOLLOW_UP" and not r.whisper.speaking
+    assert {"credit": "credits used up", "speaker": "speaker failed", "stall": "timed out"}[problem] in capsys.readouterr().out
+
+
+def test_gap_silences_speech_and_late_audio(spoken):
+    r = spoken
+    r.wire.receive(b"ab")
+    r.whisper.feed(r.s, QUIET)
+    r.s.gap()
+    r.whisper.feed(r.s, QUIET)
+    assert r.sounds[0].stopped and r.s.state == "IDLE" and json.loads(r.wire.take())["type"] == "reset"
+    r.wire.receive(b"cd")  # Already on its way when Core heard the reset.
+    r.end(reason="stopped")
+    assert r.wire.audio(r.turn) == (b"", None) and not r.wire.speech
+    with pytest.raises(ValueError):
+        r.wire.receive(b"ef")
