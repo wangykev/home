@@ -189,7 +189,7 @@ def run(config, detector, seconds, show=None, link=None, whisper=None):
     mode = "active speech to Core" if link else "RAM only"
     output = "local Whisper · terminal text only" if whisper else "silent mock reply"
     if whisper and whisper.chat:
-        mode, output = "local audio", "completed transcripts to Gemini · " + (
+        mode, output = "local audio", "completed transcripts to Core · " + (
             "spoken replies" if whisper.play else "terminal replies")
     print(f"Starting mic for {seconds}s | {mode} | {output} | Ctrl+C to stop")
     notify("IDLE", "say Hey Venus")
@@ -225,17 +225,19 @@ def main():
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--whisper", action="store_true", help="transcribe after wake on the Pi")
     output.add_argument("--gemini", action="store_true", help="local Whisper and replies via foreground Core")
+    output.add_argument("--venus", action="store_true",
+                        help="local Whisper, and answers from the running Core, which can act on them")
     output.add_argument("--core", action="store_true", help="send active turns to development Core")
     parser.add_argument("--speaker", default=DEFAULT_SPEAKER,
-                        help="ALSA output for --gemini, or none for text only")
+                        help="ALSA output for --gemini or --venus, or none for text only")
     parser.add_argument("--config", type=Path, default=default_config())
     parser.add_argument("--silence-ms", type=int, help="temporary end pause in 10 ms steps")
     parser.add_argument("--min-dbfs", type=int, help="temporary speech level floor")
     parser.add_argument("--follow-up-seconds", type=int, help="temporary window, zero disables")
     parser.add_argument("--max-speech-seconds", type=int, help="temporary capture cap")
     args = parser.parse_args()
-    if (args.ring or args.core or args.whisper or args.gemini) and args.check_config:
-        parser.error("--ring, --core, --gemini and --whisper require --seconds")
+    if (args.ring or args.core or args.whisper or args.gemini or args.venus) and args.check_config:
+        parser.error("--ring, --core, --gemini, --venus and --whisper require --seconds")
     if args.seconds is not None and not 1 <= args.seconds <= 60:
         parser.error("--seconds must be 1–60")
     try:
@@ -267,10 +269,13 @@ def main():
             lights = session_ring(config["ring"]) if args.ring else nullcontext()
             connection = connected() if args.core else nullcontext()
             recognition = nullcontext()
-            if args.whisper or args.gemini:
+            if args.whisper or args.gemini or args.venus:
                 from benchmark.handsfree import local_whisper
                 recognition = local_whisper(
-                    chat=args.gemini, speaker=None if args.speaker == "none" else args.speaker)
+                    chat=args.gemini or args.venus,
+                    speaker=None if args.speaker == "none" else args.speaker,
+                    # Core may wait 20 s for its turn, then search or write a recipe for 45 s.
+                    patience=70 if args.venus else 18)
             with recognition as whisper, connection as link, lights as show:
                 return run(config, detector, args.seconds, show, link=link, whisper=whisper)
     except KeyboardInterrupt:

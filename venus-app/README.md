@@ -74,6 +74,8 @@ behind a message on the board.
 | `VENUS_PLACE` | Optional town, such as `Springfield, Ohio`, for local questions |
 | `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
 | `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board and devices are off |
+| `VENUS_VOICE_TOKEN` | 64 lowercase hex characters, the same for Voice. Without it, Voice can't connect |
+| `VENUS_ELEVENLABS_KEY_FILE` | File with the ElevenLabs key for [spoken answers](#spoken-answers). Without it, answers are text only. `VENUS_ELEVENLABS_BACKUP_KEY_FILE` and `VENUS_ELEVENLABS_VOICE` work here too |
 | `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
 | `VENUS_DATA_DIR` | Folder where Core keeps the [home bar](#home-bar) and the conversation. Defaults to the one systemd provides |
 | `VENUS_WEB_PASSWORD_FILE` | File with the panel password, 8 characters or more |
@@ -123,7 +125,7 @@ counts as something it said for as long as it's up, with the full answer behind 
 
 If two meanings fit equally well, it asks. Core makes every change itself, so
 Venus can't say it changed something when it didn't. `memory.go` holds all of this.
-Voice sessions still keep their own short history until they use the same path.
+Questions [asked out loud](#ask-the-running-core) share it too. Only the M6.2 trial keeps its own short history.
 
 To check that Gemini still understands follow-ups, a long cooking session and a party, run
 this. It uses only the free key, with saved news, prices and searches, and takes
@@ -256,8 +258,8 @@ doesn't speak the text instead.
 The words are lists at the top of [route.go](core/route.go). Add new ones there,
 with an example in `TestRoutes`.
 
-Only typed questions use these rules so far. Voice doesn't send questions to
-this Core yet, and spoken replies need text to speech.
+Questions [asked out loud](#ask-the-running-core) follow the same rules. When a
+reply goes only on the board, Venus stays silent.
 
 ### Lights and other devices
 
@@ -684,7 +686,35 @@ speaker should be plugged into the ReSpeaker. For another output, add
 ID to change voices. Without a key, credit or a working speaker, answers still
 appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
 
-Tools and device execution are outside this trial. Each turn uses one Gemini request. For a rate limit, check the
+#### Ask the running Core
+
+`chat.sh` can only talk. With `--venus`, Voice sends what it heard to a running
+Core instead, which treats it like a typed question. The board, lights, timers,
+recipes, live answers and the shared conversation all work, and the page shows
+the question. This still runs by hand for up to 60 seconds, and has not been
+tried on the Pi yet.
+
+In the same Pi folder, start Core in one terminal with the
+[panel's variables](#web-panel) you want. Save the Gemini key in
+`~/.venus/gemini.key` first, readable only by you (`chmod 600`).
+
+```sh
+export VENUS_VOICE_TOKEN="$(openssl rand -hex 32)"
+(umask 077 && printf %s "$VENUS_VOICE_TOKEN" > ~/.venus/voice.token)
+VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key VENUS_ELEVENLABS_KEY_FILE=~/.venus/elevenlabs.key \
+  VENUS_LISTEN_ADDR=127.0.0.1:18100 ./venus-core
+```
+
+Then run Voice in another.
+
+```sh
+VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)" .venv/bin/python -B voice/session.py --venus --seconds 60
+```
+
+Say “Hey Venus, set a timer for ten minutes”, then ask “How long is left?” on the
+page. Use pretend lights and a pretend board by adding `--demo` to `./venus-core`.
+
+Tools and device execution are outside the `chat.sh` trial. Each turn uses one Gemini request. For a rate limit, check the
 project dashboard and wait for quota. If Gemini returns HTTP 503, try again
 later. For a timeout or network error, check connectivity from the Pi.
 For an access error, verify the key

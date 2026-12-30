@@ -158,12 +158,35 @@ func (p *voicePeer) receive(kind int, data []byte) (map[string]any, error) {
 // watch, when given, hears each state change for the web panel.
 func voiceHandler(token string, recognize transcriber, watch ...func(state string, finished bool)) http.HandlerFunc {
 	return voiceSocket(token, func(c *websocket.Conn) {
-		servePCM(c, recognize, func(state string, finished bool) {
+		servePCM(c, nil, recognize, func(state string, finished bool) {
 			for _, w := range watch {
 				w(state, finished)
 			}
 		})
 	})
+}
+
+// coreVoice serves the real Voice. Its hello says whether it sends finished
+// transcripts, which the panel answers like typed questions, or only PCM.
+func coreVoice(token string, p *panel, recognize transcriber, speech speechSynthesizer) http.HandlerFunc {
+	return voiceSocket(token, func(c *websocket.Conn) {
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		kind, first, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
+		var hello struct{ Capabilities []string }
+		if kind == websocket.TextMessage && json.Unmarshal(first, &hello) == nil && slices.Contains(hello.Capabilities, "text") {
+			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.hub.setVoice})
+			return
+		}
+		servePCM(c, &received{kind, first}, recognize, p.hub.setVoice)
+	})
+}
+
+type received struct {
+	kind int
+	data []byte
 }
 
 func voiceSocket(token string, serve func(*websocket.Conn)) http.HandlerFunc {
@@ -192,7 +215,8 @@ func voiceSocket(token string, serve func(*websocket.Conn)) http.HandlerFunc {
 	}
 }
 
-func servePCM(c *websocket.Conn, recognize transcriber, watch func(string, bool)) {
+// first is the hello, if it has been read already.
+func servePCM(c *websocket.Conn, first *received, recognize transcriber, watch func(string, bool)) {
 	p := voicePeer{}
 	if recognize != nil {
 		p.profile = "whisper"
@@ -223,8 +247,12 @@ func servePCM(c *websocket.Conn, recognize transcriber, watch func(string, bool)
 	})
 	for {
 		c.SetReadDeadline(deadline())
-		kind, data, err := c.ReadMessage()
-		if err != nil {
+		var kind int
+		var data []byte
+		var err error
+		if first != nil {
+			kind, data, first = first.kind, first.data, nil
+		} else if kind, data, err = c.ReadMessage(); err != nil {
 			return
 		}
 		turns := p.turns

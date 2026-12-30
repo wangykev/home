@@ -330,7 +330,8 @@ def test_chat_sends_only_final_text_and_waits_for_matching_answer(make_session, 
 
 def test_gemini_requires_explicit_exclusive_mode(cli):
     for flags in (["--gemini", "--check-config"], ["--seconds", "5", "--whisper", "--gemini"],
-                  ["--seconds", "5", "--core", "--gemini"]):
+                  ["--seconds", "5", "--core", "--gemini"], ["--seconds", "5", "--gemini", "--venus"],
+                  ["--venus", "--check-config"]):
         with pytest.raises(SystemExit):
             cli(session, *flags)
 
@@ -392,6 +393,7 @@ def test_follow_up_opens_only_after_playback(spoken):
     sound.over = True
     r.whisper.feed(r.s, QUIET)
     assert r.s.state == "FOLLOW_UP"
+    assert json.loads(r.wire.take()) == {"type": "played", "session_id": r.turn}
 
 
 @pytest.mark.parametrize("problem", ["credit", "speaker", "stall"])

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 //go:embed web
@@ -436,10 +437,13 @@ func (p *panel) logout(w http.ResponseWriter, r *http.Request, _ *session) {
 }
 
 var noGemini = errors.New("Gemini isn't set up")
+var stillBusy = errors.New("another question is being answered")
 
 func explain(err error) string {
 	var onBoard boardError
 	switch {
+	case errors.Is(err, stillBusy):
+		return "Venus is still answering another question. Try again in a moment."
 	case errors.As(err, new(homeSays)):
 		return err.Error()
 	case errors.As(err, &onBoard) && errors.Is(err, context.DeadlineExceeded):
@@ -484,6 +488,76 @@ func explain(err error) string {
 	return "Gemini isn't answering right now. Try again."
 }
 
+// take waits for its turn, one request at a time, so each can build on the last.
+func (p *panel) take(ctx context.Context) error {
+	select {
+	case p.chat.turn <- struct{}{}:
+		return nil
+	case <-time.After(maxWait):
+		return stillBusy
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *panel) leave() { <-p.chat.turn }
+
+// answer carries out one typed or spoken question and remembers it, unless ctx
+// ends because the person asking stopped it. The caller has taken a turn.
+func (p *panel) answer(ctx context.Context, x *exchange, how string) error {
+	limited, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	remembers, _, _ := p.chat.memory()
+	x.At, x.Fresh = time.Now(), remembers == 0
+	err := p.carryOut(limited, x)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		if !errors.As(err, new(boardError)) && !errors.As(err, new(homeError)) {
+			p.hub.log("bad", "A %s question failed: %v", how, err)
+		}
+		p.chat.record(*x, explain(err))
+		p.save()
+		return err
+	}
+	x.Millis = time.Since(x.At).Milliseconds()
+	p.chat.record(*x, "")
+	p.save()
+	if how == "typed" { // Voice's connection reports the spoken ones.
+		p.hub.log("good", "Typed question answered in %.1f s", float64(x.Millis)/1000)
+	}
+	return nil
+}
+
+// askAloud answers what Voice heard, in the same conversation as the page.
+// What went wrong is an answer too, because nobody is looking at a screen.
+func (p *panel) askAloud(ctx context.Context, text string, _ bool) (answer string, quiet bool, err error) {
+	text = strings.TrimSpace(text)
+	if text == "" || len(text) > maxQuestion {
+		return "", false, invalidVoice
+	}
+	if err := p.take(ctx); err != nil {
+		return printable(explain(err)), false, ctx.Err()
+	}
+	defer p.leave()
+	x := exchange{Question: text}
+	if err := p.answer(ctx, &x, "spoken"); err != nil {
+		return printable(explain(err)), false, ctx.Err()
+	}
+	return printable(x.Answer), x.To == "board", nil
+}
+
+// printable is one line with nothing hidden, which is all Voice accepts.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, oneLine(s))
+}
+
 func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
 		Text   string `json:"text"`
@@ -506,22 +580,14 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	}
 	// The server's normal write limit is shorter than Gemini's and the board's.
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(maxWait + 50*time.Second))
-	select { // One request at a time, so each can build on the last.
-	case p.chat.turn <- struct{}{}:
-	case <-time.After(maxWait):
-		fail(w, http.StatusConflict, "Venus is still answering another question. Try again in a moment.")
-		return
-	case <-r.Context().Done():
+	if err := p.take(r.Context()); err != nil {
+		if errors.Is(err, stillBusy) {
+			fail(w, http.StatusConflict, explain(err))
+		}
 		return
 	}
-	defer func() { <-p.chat.turn }()
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-	defer cancel()
-
-	remembers, _, _ := p.chat.memory()
-	fresh := remembers == 0
-	began := time.Now()
-	done := exchange{At: began, Question: text, Fresh: fresh}
+	defer p.leave()
+	done := exchange{Question: text}
 	started := false
 	if body.Stream {
 		done.early = func(text string) {
@@ -537,24 +603,15 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 		}
 		send(w, status, body)
 	}
-	err := p.carryOut(ctx, &done)
+	err := p.answer(r.Context(), &done, "typed")
 	if r.Context().Err() != nil {
 		return // Stopped by the person asking.
 	}
 	if err != nil {
-		if !errors.As(err, new(boardError)) && !errors.As(err, new(homeError)) {
-			p.hub.log("bad", "A typed question failed: %v", err)
-		}
-		p.chat.record(done, explain(err))
-		p.save()
 		finish(http.StatusBadGateway, map[string]string{"error": explain(err)})
 		return
 	}
-	done.Millis = time.Since(began).Milliseconds()
-	p.chat.record(done, "")
-	p.save()
 	remembered, ms, talk := p.chat.memory()
-	p.hub.log("good", "Typed question answered in %.1f s", float64(done.Millis)/1000)
 	finish(http.StatusOK, map[string]any{"exchange": done, "remembered": remembered, "memory_ms": ms, "talk": talk})
 }
 

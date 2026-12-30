@@ -28,6 +28,7 @@ type chatEvent struct {
 }
 
 const speechBatch = 3200             // 100 ms, under Voice's 4096-byte message limit.
+const maxShown = 3000                // Bytes of an answer Voice prints, under the same limit. All of it is spoken.
 const maxSpeech = 4 * 60 * 16000 * 2 // Four minutes, longer than any allowed answer.
 
 // speak sends one answer's audio, then tts_end, even after a failure.
@@ -65,130 +66,171 @@ func speak(ctx context.Context, c *websocket.Conn, voice speechSynthesizer, id, 
 	return send(websocket.TextMessage, data)
 }
 
-// voice is nil when Core has no speech provider. Voice must also ask for speech.
+// listener answers what Voice heard.
+type listener struct {
+	// ask returns the answer. quiet means it isn't spoken.
+	ask   func(ctx context.Context, text string, follow bool) (answer string, quiet bool, err error)
+	reset func()                            // Voice went back to waiting for a wake.
+	watch func(state string, finished bool) // Hears each state change, for the web panel.
+}
+
+// chatHandler is the foreground trial, with its own short history and no tools.
 func chatHandler(token string, respond responder, voice speechSynthesizer) http.HandlerFunc {
 	return voiceSocket(token, func(c *websocket.Conn) {
 		c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		var hello struct {
-			Type         string
-			Version      int
-			Capabilities []string
-		}
-		if c.ReadJSON(&hello) != nil || hello.Type != "hello" || hello.Version != 1 ||
-			len(hello.Capabilities) == 0 || len(hello.Capabilities) > 2 || hello.Capabilities[0] != "text" ||
-			(len(hello.Capabilities) == 2 && hello.Capabilities[1] != "tts") {
+		_, first, err := c.ReadMessage()
+		if err != nil {
 			return
 		}
-		capabilities := []string{"text"}
-		if len(hello.Capabilities) == 1 {
-			voice = nil
-		} else if voice != nil {
-			capabilities = append(capabilities, "tts")
-		}
-		// The three-second deadline protects hello only. A foreground trial
-		// can wait for a wake for its entire duration. Voice pings every 3s.
-		refresh := func() error { return c.SetReadDeadline(time.Now().Add(12 * time.Second)) }
-		if refresh() != nil {
-			return
-		}
-		pong := c.PingHandler()
-		c.SetPingHandler(func(data string) error {
-			if err := refresh(); err != nil {
-				return err
-			}
-			return pong(data)
-		})
-		c.SetWriteDeadline(time.Now().Add(time.Second))
-		if c.WriteJSON(map[string]any{"type": "ready", "version": 1, "capabilities": capabilities}) != nil {
-			return
-		}
-
-		// A single read loop detects disconnects even while an HTTP call is in flight.
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		events := make(chan chatEvent, 1)
-		go func() {
-			defer cancel()
-			for {
-				kind, data, err := c.ReadMessage()
-				var m chatEvent
-				if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &m) != nil {
-					return
-				}
-				select {
-				case events <- m:
-					if refresh() != nil {
-						return
-					}
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
 		d := dialogue{respond: respond}
-		last := ""
-		var early *chatEvent // Arrived during speech and stopped it.
+		serveText(c, first, voice, listener{
+			ask: func(ctx context.Context, text string, follow bool) (string, bool, error) {
+				answer, err := d.ask(ctx, text, follow)
+				if err != nil {
+					d.history = nil
+				}
+				return answer, false, err
+			},
+			reset: func() { d.history = nil },
+			watch: func(string, bool) {},
+		})
+	})
+}
+
+// serveText talks to a Voice that transcribes locally, starting with its hello.
+// voice is nil when Core has no speech provider. Voice must also ask for speech.
+func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l listener) {
+	var hello struct {
+		Type         string
+		Version      int
+		Capabilities []string
+	}
+	if json.Unmarshal(first, &hello) != nil || hello.Type != "hello" || hello.Version != 1 ||
+		len(hello.Capabilities) == 0 || len(hello.Capabilities) > 2 || hello.Capabilities[0] != "text" ||
+		(len(hello.Capabilities) == 2 && hello.Capabilities[1] != "tts") {
+		return
+	}
+	capabilities := []string{"text"}
+	if len(hello.Capabilities) == 1 {
+		voice = nil
+	} else if voice != nil {
+		capabilities = append(capabilities, "tts")
+	}
+	// The three-second deadline protects hello only. A foreground trial
+	// can wait for a wake for its entire duration. Voice pings every 3s.
+	refresh := func() error { return c.SetReadDeadline(time.Now().Add(12 * time.Second)) }
+	if refresh() != nil {
+		return
+	}
+	pong := c.PingHandler()
+	c.SetPingHandler(func(data string) error {
+		if err := refresh(); err != nil {
+			return err
+		}
+		return pong(data)
+	})
+	c.SetWriteDeadline(time.Now().Add(time.Second))
+	if c.WriteJSON(map[string]any{"type": "ready", "version": 1, "capabilities": capabilities}) != nil {
+		return
+	}
+	l.watch(voiceIdle, false)
+	defer l.watch(voiceOffline, false)
+
+	// A single read loop detects disconnects even while an HTTP call is in flight.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := make(chan chatEvent, 1)
+	go func() {
+		defer cancel()
 		for {
+			kind, data, err := c.ReadMessage()
 			var m chatEvent
-			if early != nil {
-				m, early = *early, nil
-			} else {
-				select {
-				case <-ctx.Done():
-					return
-				case m = <-events:
-				}
-			}
-			if m.Type == "reset" {
-				d.history = nil
-				continue
-			}
-			if m.Type != "ask" || !turnPattern.MatchString(m.ID) || m.ID == last ||
-				(m.Reason != "wake_word" && m.Reason != "follow_up") {
+			if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &m) != nil {
 				return
 			}
-			last = m.ID
-			reply := make(map[string]any)
-			reply["session_id"] = m.ID
-			answer, err := d.ask(ctx, m.Text, m.Reason == "follow_up")
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				d.history = nil
-				reply["type"] = "cancel"
-				reply["reason"] = err.Error()
-			} else {
-				reply["type"] = "done"
-				reply["answer"] = answer
-				if voice != nil {
-					reply["speech"] = true
-				}
-			}
-			c.SetWriteDeadline(time.Now().Add(time.Second))
-			if c.WriteJSON(reply) != nil {
-				return
-			}
-			if reply["speech"] == nil {
-				continue
-			}
-			// The text is already with Voice, so a speech problem never loses an answer.
-			speech, stop := context.WithCancel(ctx)
-			sent := make(chan error, 1)
-			go func() { sent <- speak(speech, c, voice, m.ID, answer) }()
 			select {
-			case err = <-sent:
-			case next := <-events:
-				early = &next
-				stop()
-				err = <-sent
-			}
-			stop()
-			if err != nil {
+			case events <- m:
+				if refresh() != nil {
+					return
+				}
+			case <-ctx.Done():
 				return
 			}
 		}
-	})
+	}()
+	last := ""
+	var early *chatEvent // Arrived during speech and stopped it.
+	for {
+		var m chatEvent
+		if early != nil {
+			m, early = *early, nil
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case m = <-events:
+			}
+		}
+		if m.Type == "reset" {
+			l.reset()
+			l.watch(voiceIdle, false)
+			continue
+		}
+		if m.Type == "played" {
+			if m.ID == last { // Otherwise it's about an earlier answer.
+				l.watch(voiceFollowUp, false)
+			}
+			continue
+		}
+		if m.Type != "ask" || !turnPattern.MatchString(m.ID) || m.ID == last ||
+			(m.Reason != "wake_word" && m.Reason != "follow_up") {
+			return
+		}
+		last = m.ID
+		reply := make(map[string]any)
+		reply["session_id"] = m.ID
+		l.watch(voiceThinking, false)
+		answer, quiet, err := l.ask(ctx, m.Text, m.Reason == "follow_up")
+		if ctx.Err() != nil {
+			return
+		}
+		state := voiceFollowUp
+		if err != nil {
+			state = voiceIdle
+			reply["type"] = "cancel"
+			reply["reason"] = err.Error()
+		} else {
+			reply["type"] = "done"
+			reply["answer"] = short(answer, maxShown)
+			if voice != nil && !quiet {
+				state = voiceSpeaking // Until Voice says it has played.
+				reply["speech"] = true
+			}
+		}
+		c.SetWriteDeadline(time.Now().Add(time.Second))
+		if c.WriteJSON(reply) != nil {
+			return
+		}
+		l.watch(state, err == nil)
+		if reply["speech"] == nil {
+			continue
+		}
+		// The text is already with Voice, so a speech problem never loses an answer.
+		speech, stop := context.WithCancel(ctx)
+		sent := make(chan error, 1)
+		go func() { sent <- speak(speech, c, voice, m.ID, answer) }()
+		select {
+		case err = <-sent:
+		case next := <-events:
+			early = &next
+			stop()
+			err = <-sent
+		}
+		stop()
+		if err != nil {
+			return
+		}
+	}
 }
 
 // Only the offline synthetic check selects this function.

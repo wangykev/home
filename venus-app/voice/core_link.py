@@ -171,7 +171,7 @@ class Link:
         if self.speech == "gemini":
             hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.spoken}
             ready = dict(hello, type="ready")
-            label = "text v1 | active transcripts to Gemini"
+            label = "text v1 | active transcripts to Core"
         else:
             hello, ready = HELLO | profile, READY | profile
             label = "PCM v1 | " + (f"manual · {self.speech}" if self.speech else "waiting for a fresh wake")

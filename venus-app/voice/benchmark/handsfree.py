@@ -8,8 +8,9 @@ from .tune import recognize, resident
 
 
 class HandsFree:
-    def __init__(self, submit, chat=None, play=None):
+    def __init__(self, submit, chat=None, play=None, patience=18):
         self.chat = chat
+        self.patience = patience  # Seconds to wait for an answer.
         self.play = play  # Opens the speaker for one reply.
         self.sound = None
         self.speaking = False
@@ -67,9 +68,9 @@ class HandsFree:
             return
         self.active = True
         self.awaiting = session.turn
-        self.deadline = monotonic() + 18
+        self.deadline = monotonic() + self.patience
         self.chat.send(self.turn, "ask", reason=session.reason, text=text)
-        print("       GEMINI     waiting for reply…", flush=True)
+        print("       CORE       waiting for reply…", flush=True)
 
     def receive(self, session, frame):
         session.feed(frame, draining=True)
@@ -130,11 +131,12 @@ class HandsFree:
         elif not self.ended or (self.sound and not self.sound.done()):
             return
         self.hush()
+        self.chat.send(session.turn, "played")
         session.playback_done(session.turn)
 
 
 @contextmanager
-def local_whisper(*, chat=False, speaker=None):
+def local_whisper(*, chat=False, speaker=None, patience=18):
     from core_link import connected
     from playback import Playback
 
@@ -145,7 +147,7 @@ def local_whisper(*, chat=False, speaker=None):
             return pool.submit(recognize, worker, pcm, "medium", 4, alarm=False)
 
         play = (lambda: Playback(speaker)) if link and link.spoken else None
-        whisper = HandsFree(submit, link.channel if link else None, play)
+        whisper = HandsFree(submit, link.channel if link else None, play, patience)
         try:
             yield whisper
         finally:

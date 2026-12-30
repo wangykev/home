@@ -131,7 +131,22 @@ at 16 kHz, up to 3200 bytes each, and one closing message.
 `tts_end` always follows. A `reason` means the audio is missing or cut short.
 The answer text arrives first, so a speech failure never loses it. Voice opens
 follow-up when playback finishes. A `reset` or new `ask` during speech stops it.
-Voice drops audio for a turn it has already cancelled.
+Voice drops audio for a turn it has already cancelled. When playback ends, Voice
+sends `{"type":"played","session_id":"…"}`, so the page can show that it is listening again.
+
+## The running Core
+
+The normal Core takes this same text connection on `/ws/voice`, chosen by the
+hello. It answers each `ask` like a question typed on the page, so replies can use
+the board, devices, timers and live answers. Four things differ from the trial.
+
+- Everyone shares one conversation. A `wake_word` or `reset` doesn't clear it, and
+  a `follow_up` needs no earlier answer.
+- A problem arrives as `done` with a sentence to say. `cancel` is only for an empty
+  or overlong question.
+- `done` has no `speech` when the reply went only on the board.
+- An answer can take 65 seconds, so Voice waits 70. `answer` holds at most 3000
+  bytes, while the audio has all of it.
 
 ## Cancellation and recovery
 
