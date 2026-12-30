@@ -669,6 +669,12 @@ The mic stays open for the timed run. Ctrl+C stops it early. Only completed
 turns go to local Whisper. Audio stays in RAM and transcripts appear in
 the terminal. There are no spoken replies, Core calls or device commands.
 
+## Faster end of turn · Pi test
+
+Compares today's silence timer with a faster detector, and Google live
+transcription with Whisper, using your voice and the ReSpeaker. Follow the
+[test steps](docs/turn-test.md). Live Voice doesn't use either yet.
+
 ## M6.1f · Pi speech detection and Whisper
 
 From `venus-app/` on the Mac, use the parent benchmark directory from

@@ -8,13 +8,14 @@ if [[ $# == 5 ]]; then
         --auto) trial=auto ;;
         --handsfree) trial=handsfree ;;
         --gemini) trial=gemini ;;
+        --turn) trial=turn ;;
     esac
 fi
 reuse=${4:-}
 if [[ $# != 0 && ( ( $# != 3 && $# != 4 && $trial == tune ) ||
       ( $# -ge 4 && ! $reuse =~ ^speech-bench[.][a-zA-Z0-9]{8}$ ) || ! $1 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ||
       ! $2 =~ ^/[a-zA-Z0-9_/-]+$ || ! $3 =~ ^[a-zA-Z0-9_-]+$ ) ]]; then
-    echo "Usage: bash voice/benchmark/run.sh [SSH_ALIAS MOUNT_PATH VOLUME_LABEL [speech-bench.XXXXXXXX [--auto|--handsfree|--gemini]]]" >&2
+    echo "Usage: bash voice/benchmark/run.sh [SSH_ALIAS MOUNT_PATH VOLUME_LABEL [speech-bench.XXXXXXXX [--auto|--handsfree|--gemini|--turn]]]" >&2
     exit 2
 fi
 echo "Synthetic commands  ·  mic and speakers off"
@@ -37,6 +38,9 @@ if [[ $trial != tune ]]; then
         files+=(voice/session.py voice/playback.py voice/wake.py voice/ring.py voice/core_link.py
                 voice/models/hey_venus.json voice/models/hey_venus.tflite
                 voice/benchmark/handsfree.py voice/check_handsfree.py)
+    elif [[ $trial == turn ]]; then
+        files+=(voice/turn/compare.py voice/turn/detect.py voice/turn/speech.py voice/turn/get_models.py
+                voice/turn/requirements.txt voice/turn/test_turn.py)
     else
         files+=(voice/auto.py voice/endpoint.py)
     fi
@@ -52,7 +56,8 @@ sha=$(sed -n 's/^sha=//p' voice/get-whisper.sh)
 for file in "${files[@]}"; do
     [[ -f $file && ! -L $file ]] || { echo "Missing or linked file: $file" >&2; exit 1; }
 done
-clips=$(python3 voice/benchmark/fixtures.py "--$trial")
+clips=
+if [[ $trial != turn ]]; then clips=$(python3 voice/benchmark/fixtures.py "--$trial"); fi
 echo "Running Whisper on the Pi…"
 remote=(ssh -T -o ClearAllForwardings=yes -o ConnectTimeout=10)
 if [[ -n ${VENUS_SSH_CONTROL:-} ]]; then
@@ -91,6 +96,15 @@ fi
             export PATH="$HOME/.local/bin:$PATH"
             export HOME="$PWD" TMPDIR="$PWD" UV_CACHE_DIR="$PWD/.uv-cache" UV_LINK_MODE=copy
             export UV_PROJECT_ENVIRONMENT="$PWD/.venv" UV_PYTHON_DOWNLOADS=never
+            if test "$TRIAL" = turn; then
+                uv venv --python /usr/bin/python3 .venv </dev/null
+                uv pip install --python .venv/bin/python -r voice/turn/requirements.txt </dev/null
+                .venv/bin/python -B voice/turn/get_models.py
+                .venv/bin/python -B -m pytest -q -p no:cacheprovider voice/turn
+                echo "On the Pi: cd $PWD"
+                echo "Then: .venv/bin/python -B voice/turn/compare.py --pi --guided --google --whisper"
+                exit
+            fi
             group=endpoint
             if test "$TRIAL" != auto; then group=meter; fi
             uv sync --project voice --locked --only-group "$group" --python /usr/bin/python3 </dev/null
