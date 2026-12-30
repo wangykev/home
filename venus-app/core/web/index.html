@@ -9,6 +9,7 @@
   <title>Venus Core</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
+  <script src="/room.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -49,6 +50,11 @@
         <p id="state" class="state" role="status"></p>
         <p id="state-note" class="note"></p>
       </div>
+      <div id="mic-dock" class="mic" hidden>
+        <button id="mic" class="primary" type="button">Start talking</button>
+        <button id="skip" type="button" hidden>Skip answer</button>
+        <p id="mic-note" class="note" role="status"></p>
+      </div>
       <button id="details" class="quiet" type="button" aria-expanded="false" aria-controls="facts">Details</button>
       <dl id="facts" class="facts"></dl>
     </aside>
@@ -57,11 +63,33 @@
       <ul id="timers" class="timers" aria-label="Timers" hidden></ul>
       <p id="ringing" class="sr" role="alert"></p>
       <div class="tabs" role="tablist" aria-label="Sections">
+        <button role="tab" id="tab-room" aria-controls="room" type="button" hidden>Room</button>
         <button role="tab" id="tab-talk" aria-controls="talk" type="button">Talk</button>
         <button role="tab" id="tab-home" aria-controls="home" type="button">Home</button>
         <button role="tab" id="tab-activity" aria-controls="activity" type="button">Activity</button>
         <button role="tab" id="tab-settings" aria-controls="settings" type="button">Settings</button>
       </div>
+
+      <section id="room" class="panel" role="tabpanel" aria-labelledby="tab-room" tabindex="-1" hidden>
+        <div id="scene" class="scene">
+          <div id="room-board" class="flaps wide" role="img"></div>
+          <p id="room-board-note" class="error" role="status"></p>
+          <div class="things">
+            <ul id="lamps" class="lamps" aria-label="Living room lights"></ul>
+            <div id="door" class="door">
+              <div class="frame" aria-hidden="true"><div class="leaf"></div></div>
+              <span class="name">Door sensor</span>
+              <span id="door-state" class="level" role="status"></span>
+              <button id="door-move" type="button">Open the door</button>
+            </div>
+          </div>
+        </div>
+        <div id="said" class="said" aria-live="polite" hidden>
+          <p id="said-q" class="note"></p>
+          <p id="said-a"></p>
+        </div>
+        <p class="note tips">Try “turn on lights 1 and 3”, “set light 2 to 40%”, “is the door open?”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
+      </section>
 
       <section id="talk" class="panel talk" role="tabpanel" aria-labelledby="tab-talk" tabindex="-1">
         <div id="log" class="log" aria-live="polite"></div>

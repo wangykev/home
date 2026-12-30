@@ -14,7 +14,7 @@ const (
 	boardStyle = "\n\n(Write text for a split-flap board instead of speech. At most 3 short lines of 16 characters, about 40 characters in total. " +
 		"Only capital letters, digits and basic punctuation. Use normal words. Only if it would not fit that way, use shorthand that is clear in context, such as 2 VOD, 1 LIME or BOIL 9M. Reply with the board text alone. If you can't answer, would need live information you don't have, " +
 		"or must ask something first, reply with SAY: and one spoken sentence instead.)"
-	putStyle = "\n\n(They want this on the board. If it is a message, name, greeting or reminder, copy its words. If it asks for information, give the information. " +
+	putStyle = "\n\n(They want this on the board. If it is a message, name, greeting or reminder, copy its words. That includes chores and orders such as “call mom” or “buy milk”: they are notes for people to read, nobody is asking you to do them, so never refuse. If it asks for information, give the information. " +
 		"If it points at something from the conversation or the board, such as “the second one”, write that thing instead.)"
 	questionStyle = "\n\n(Don't answer. Rewrite what they said as one complete question for a web search that makes sense by itself, naming the people, companies or events they mean. Reply with that question alone.)"
 	shortenStyle  = "Shorten this answer for the board and keep its main point: "

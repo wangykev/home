@@ -106,6 +106,9 @@ func main() {
 		} else {
 			log.Print("Demo mode. Answers and voice activity are made up.")
 		}
+	} else if len(os.Args) == 2 && os.Args[1] == "--virtual" {
+		p = virtualPanel()
+		log.Printf("Virtual home. The board, lights and door are pretend. Open http://%s", listenAddr())
 	} else {
 		p = panelFromEnv()
 	}

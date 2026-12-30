@@ -97,11 +97,13 @@ async function boot() {
   $('board-on').hidden = !app.board;
   $('board-off').hidden = !!app.board;
   $('lights-on').hidden = !app.home;
+  $('tab-room').hidden = $('mic-dock').hidden = !app.virtual;
+  renderMic();
   if (!asking) renderLog();
   if (!draft || first) { draft = null; renderSettings(); }
   apply(app.status);
   listen();
-  if (first) showTab(location.hash.slice(1) || 'talk', false);
+  if (first) showTab(location.hash.slice(1) || (app.virtual ? 'room' : 'talk'), false);
 }
 
 // Board commands work without Gemini.
@@ -197,6 +199,7 @@ let rang = new Set();  // Timers already announced here.
 let sound = null;
 
 function chime() {
+  speaker.quiet = Date.now() + 1000; // So the microphone doesn't take it for speech.
   try {
     sound ||= new AudioContext();
     sound.resume();
@@ -242,7 +245,7 @@ function renderTimers() {
     rang.add(t.id);
     const text = `${/timer$/.test(t.name) ? 'Your ' + t.name : 'The timer for ' + t.name} is done.`;
     $('ringing').textContent = text;
-    if ($('speak').checked) say(text, true);
+    if ($('speak').checked || mic.on) say(text, true);
   }
 }
 let beat = 0;
@@ -256,14 +259,17 @@ function apply(next) {
   status = next;
   skew = new Date(next.now) - Date.now();
   renderTimers();
+  renderDoor();
   catchUp();
   renderStatus();
-  if (next.events.length && next.events[next.events.length - 1].id !== lastEvent) pollBar();
+  if (next.events.length && next.events[next.events.length - 1].id !== lastEvent) { pollBar(); if (app.virtual) { pollBoard(); pollLights(); } }
   renderEvents();
 }
 
 function shownState() {
   if (preview) return preview;
+  if (mic.on) return mic.state;
+  if (app.virtual && speaking()) return 'speaking';
   const voice = status.voice.state;
   // A typed question shows on the ring here while Voice isn't using it.
   if (voice === 'offline' || voice === 'idle') {
@@ -286,7 +292,9 @@ function renderStatus() {
   ring.style.setProperty('--breath', (values['ring.breath_ms'] || 1000) + 'ms');
   ring.style.setProperty('--dim', (values['ring.breath_min_percent'] || 60) / 100);
   ring.classList.toggle('breathing', lit && (state === 'thinking' || state === 'speaking'));
-  const [title, note] = STATES[state] || [state, ''];
+  const [title, note] = !app.virtual ? STATES[state] || [state, '']
+    : state === 'offline' ? ['Microphone off', 'Press Start talking, or type.']
+      : state === 'follow_up' ? ['Listening', 'Just talk. You don’t need “Hey Venus”.'] : STATES[state] || [state, ''];
   const text = preview ? 'Previewing a color' : title;
   if ($('state').textContent !== text) $('state').textContent = text;
   $('state-note').textContent = preview ? `Shown while: ${title.toLowerCase()}` : state === 'offline' && !app.chat ? 'Nothing is connected to Core.' : note;
@@ -294,8 +302,8 @@ function renderStatus() {
   const h = status.host;
   const rows = [['Gemini', app.demo && !app.real_chat ? 'Made-up answers' : app.chat ? 'Set up' : 'Not set up'],
     ['Web search', app.demo && !app.real_chat ? 'Off in the demo' : app.live ? 'Set up' : 'Not set up'],
-    ...(app.home ? [['Home Assistant', app.demo ? 'Pretend' : status.home === 'ok' ? 'Connected' : 'Problem', status.home !== 'ok']] : []),
-    ['Board', app.demo ? 'Pretend' : app.board ? 'Set up' : 'Not set up'],
+    ...(app.home ? [['Home Assistant', app.demo || app.virtual ? 'Pretend' : status.home === 'ok' ? 'Connected' : 'Problem', status.home !== 'ok']] : []),
+    ['Board', app.demo || app.virtual ? 'Pretend' : app.board ? 'Set up' : 'Not set up'],
     ['Spoken requests', String(status.voice.turns)], ['Running for', span(h.uptime_s)]];
   if (h.temp_c !== undefined) rows.push(['Pi temperature', `${Math.round(h.temp_c)} °C`, h.temp_c >= 80]);
   if (h.load !== undefined) rows.push(['Load', h.load.toFixed(2)]);
@@ -410,7 +418,8 @@ function renderMemory() {
     : app.board ? 'Remembers what’s on the board' : app.exchanges.length ? 'Your next question starts fresh' : '';
 }
 
-async function ask(text) {
+async function ask(text, spoken) { // spoken answers are read aloud.
+  const aloud = () => spoken || $('speak').checked;
   text = text.trim();
   if (!text || asking || !canAsk()) return;
   hush();
@@ -426,11 +435,13 @@ async function ask(text) {
   fit();
   toBottom();
   renderStatus();
+  showSaid(text, 'Thinking…', 'note');
   const again = message => {
     const b = el('button', { type: 'button', className: 'quiet', textContent: 'Ask again' });
-    b.addEventListener('click', () => { if (!asking) { pending.remove(); ask(text); } });
+    b.addEventListener('click', () => { if (!asking) { pending.remove(); ask(text, spoken); } });
     answer.className = 'a error';
     answer.textContent = message;
+    showSaid(text, message, 'error');
     pending.querySelector('.from')?.remove();
     pending.append(el('div', { className: 'meta' }, b));
   };
@@ -442,7 +453,8 @@ async function ask(text) {
       answer.textContent = start;
       pending.append(el('p', { className: 'from', textContent: 'Finding out more…' }));
       toBottom();
-      if ($('speak').checked) say(start);
+      showSaid(text, start);
+      if (aloud()) say(start);
     });
     app.exchanges.push(res.exchange);
     app.remembered = res.remembered;
@@ -452,9 +464,10 @@ async function ask(text) {
     pending.replaceWith(...turn(res.exchange, app.exchanges.length - 1));
     answered = Date.now() + 2500;
     setTimeout(renderStatus, 2600);
-    if ($('speak').checked && res.exchange.to !== 'board') say(told ? res.exchange.answer.slice(told.length) : res.exchange.answer, !!told);
+    showSaid(text, res.exchange.to === 'board' ? 'On the board' : res.exchange.answer);
+    if (aloud() && res.exchange.to !== 'board') say(told ? res.exchange.answer.slice(told.length) : res.exchange.answer, !!told);
   } catch (err) {
-    if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else again(err.message);
+    if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else { again(err.message); if (spoken) say(err.message); }
   } finally {
     asking = null;
     $('send').hidden = false;
@@ -505,8 +518,9 @@ function localVoice() {
   const all = window.speechSynthesis?.getVoices().filter(v => v.localService && v.lang.startsWith('en')) || [];
   return all.find(v => v.default) || all[0];
 }
-const hush = () => window.speechSynthesis?.cancel();
+const hush = () => stopSpeaking();
 function say(text, more) { // more carries on after what is being said.
+  if (app?.virtual) { speakAloud(text, more); return; }
   const voice = localVoice();
   if (!voice) return;
   if (!more) hush();
@@ -554,6 +568,7 @@ let previewLines = null;
 
 function renderBoard() {
   if (!app?.board) return;
+  renderRoomBoard();
   const v = boardNow;
   flaps(previewLines ? center(previewLines) : v ? v.lines : ['', '', ''], $('board'));
   $('board').classList.toggle('draft', !!previewLines);
@@ -575,7 +590,7 @@ function renderBoard() {
 
 let boardAsk = 0;
 async function pollBoard() {
-  if (!app?.board || app.lock || $('home').hidden || document.hidden || boardBusy) return;
+  if (!app?.board || app.lock || $('home').hidden && $('room').hidden || document.hidden || boardBusy) return;
   const mine = ++boardAsk;
   let next;
   try { next = await call('GET', '/api/board'); } catch (err) { next = { lines: ['', '', ''], source: 'blank', problem: err.message }; }
@@ -641,6 +656,7 @@ let lightError = '';
 let lightHold = 0;      // Don't redraw a slider while it's being dragged.
 
 function renderLights() {
+  renderLamps();
   if (!app?.home || Date.now() < lightHold) return;
   const problem = status?.home && status.home !== 'ok' ? status.home : '';
   const text = lightError || problem || (!lights ? 'Checking the lights…' : lights.length ? '' : 'Home Assistant has no lights yet. They appear here once you add them there.');
@@ -672,7 +688,7 @@ function renderLights() {
 
 let lightAsk = 0;
 async function pollLights() {
-  if (!app?.home || app.lock || $('home').hidden || document.hidden || lightBusy) return;
+  if (!app?.home || app.lock || $('home').hidden && $('room').hidden || document.hidden || lightBusy) return;
   const mine = ++lightAsk;
   let next = null, problem = '';
   try { next = (await call('GET', '/api/lights')).lights; } catch (err) { problem = err.message; }
@@ -856,9 +872,9 @@ $('settings-form').addEventListener('submit', async e => {
 
 /* ---------- tabs ---------- */
 
-const TABS = ['talk', 'home', 'activity', 'settings'];
+const TABS = ['room', 'talk', 'home', 'activity', 'settings'];
 function showTab(name, remember = true) {
-  if (!TABS.includes(name)) name = 'talk';
+  if (!TABS.includes(name) || name === 'room' && !app?.virtual) name = 'talk';
   for (const t of TABS) {
     $(t).hidden = t !== name;
     $('tab-' + t).setAttribute('aria-selected', t === name);
@@ -866,14 +882,16 @@ function showTab(name, remember = true) {
   }
   if (remember) history.replaceState(null, '', '#' + name);
   if (name === 'talk') { fit(); toBottom(); }
+  if (name === 'room') { renderBoard(); pollBoard(); renderLights(); pollLights(); renderDoor(); }
   if (name === 'home') { renderBoard(); pollBoard(); renderLights(); pollLights(); pollBar(); }
 }
-TABS.forEach((t, i) => {
+TABS.forEach(t => {
   $('tab-' + t).addEventListener('click', () => showTab(t));
   $('tab-' + t).addEventListener('keydown', e => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (!step) return;
-    const next = TABS[(i + step + TABS.length) % TABS.length];
+    const shown = TABS.filter(name => !$('tab-' + name).hidden);
+    const next = shown[(shown.indexOf(t) + step + shown.length) % shown.length];
     showTab(next);
     $('tab-' + next).focus();
   });
@@ -881,6 +899,7 @@ TABS.forEach((t, i) => {
 addEventListener('hashchange', () => app && !app.lock && showTab(location.hash.slice(1), false));
 
 buildRing();
+startRoom();
 voicesReady();
 setInterval(() => { if (!asking) renderMemory(); }, 5000);
 boot();

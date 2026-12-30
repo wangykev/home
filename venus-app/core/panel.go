@@ -51,6 +51,11 @@ type panelConfig struct {
 	voiceDir string
 	wall     wall    // The split-flap board, or nil.
 	home     devices // Home Assistant, or nil.
+
+	room      *virtualHome      // Virtual mode's pretend living room, or nil.
+	ears      transcriber       // For the browser's microphone in virtual mode, or nil.
+	earsLocal bool              // Recordings stay on this computer.
+	mouth     speechSynthesizer // For the browser's speaker in virtual mode, or nil.
 }
 
 type exchange struct {
@@ -153,17 +158,27 @@ func keyFromEnv(variable string) string {
 	return key
 }
 
+// geminiKeys has the key and, if there is one, the backup for when it is refused.
+func geminiKeys() (keys []string) {
+	for _, variable := range []string{"VENUS_GEMINI_KEY_FILE", "VENUS_GEMINI_BACKUP_KEY_FILE"} {
+		if key := keyFromEnv(variable); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 func geminiFromEnv() responder {
-	if key := keyFromEnv("VENUS_GEMINI_KEY_FILE"); key != "" {
-		return gemini(key)
+	if keys := geminiKeys(); len(keys) > 0 {
+		return gemini(keys...)
 	}
 	return nil
 }
 
 func liveFromEnv() *live {
 	l := newLive(keyFromEnv("VENUS_SEARCH_KEY_FILE"), strings.TrimSpace(os.Getenv("VENUS_PLACE")))
-	if key := keyFromEnv("VENUS_GEMINI_KEY_FILE"); key != "" {
-		l.write = geminiWriter(key)
+	if keys := geminiKeys(); len(keys) > 0 {
+		l.write = geminiWriter(keys...)
 	}
 	return l
 }
@@ -332,12 +347,18 @@ type status struct {
 	Now    time.Time   `json:"now"`
 	Talk   int         `json:"talk"` // Changes when the conversation does.
 	Timers []timer     `json:"timers"`
+	Door   *door       `json:"door,omitempty"`
 }
 
 func (p *panel) status() status {
 	voice, events := p.hub.snapshot()
 	_, _, talk := p.chat.memory()
-	return status{voice, events, readHost(), p.home.state(), time.Now(), talk, p.timers.snapshot()}
+	s := status{Voice: voice, Events: events, Host: readHost(), Home: p.home.state(), Now: time.Now(), Talk: talk, Timers: p.timers.snapshot()}
+	if sensor, ok := p.panelConfig.home.(doorSensor); ok {
+		d := sensor.door()
+		s.Door = &d
+	}
+	return s
 }
 
 func (p *panel) state(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +384,10 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	reply["board"] = p.board != nil
 	reply["home"] = p.home != nil
 	reply["signed_in"] = p.password != ""
+	reply["virtual"] = p.room != nil
+	reply["ears"] = p.ears != nil
+	reply["ears_local"] = p.earsLocal
+	reply["mouth"] = p.mouth != nil
 	reply["status"] = p.status()
 	if p.voice != nil {
 		view, err := p.voice.view()
@@ -706,7 +731,7 @@ func (p *panel) mount(mux *http.ServeMux) {
 			log.Printf("write panel: %v", err)
 		}
 	})
-	for _, name := range []string{"app.css", "app.js", "icon.svg"} {
+	for _, name := range []string{"app.css", "app.js", "room.js", "mic.js", "icon.svg"} {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, assets, name)
@@ -726,6 +751,7 @@ func (p *panel) mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/lights", p.guard(p.readLights))
 	mux.HandleFunc("POST /api/lights", p.guard(p.changeLight))
 	mux.HandleFunc("PUT /api/settings", p.guard(p.saveSettings))
+	p.mountRoom(mux)
 }
 
 func secure(next http.Handler) http.Handler {

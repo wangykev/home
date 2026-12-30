@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,27 +46,115 @@ var blocked = errors.New("no complete answer")
 // writer words given material by given rules. It keeps line breaks.
 type writer func(ctx context.Context, rules, material string) (string, error)
 
-func geminiWriter(key string) writer {
+// keyring stays on one key until Google refuses it, then tries the next and
+// wraps around, so a key whose daily limit has renewed gets used again.
+type keyring struct {
+	keys    []string
+	current atomic.Int32
+}
+
+func (r *keyring) try(ctx context.Context, ask func(key string) (string, error)) (string, error) {
+	first := int(r.current.Load())
+	var refusal error
+	for i := range r.keys {
+		k := (first + i) % len(r.keys)
+		reply, err := ask(r.keys[k])
+		if ctx.Err() != nil || !errors.Is(err, quota) && !errors.Is(err, denied) && !errors.Is(err, noCredit) {
+			if err == nil && i > 0 && r.current.CompareAndSwap(int32(first), int32(k)) {
+				log.Printf("Gemini switched to key %d.", k+1)
+			}
+			return reply, err
+		}
+		if len(r.keys) > 1 {
+			log.Printf("Gemini key %d: %v", k+1, err)
+		}
+		if refusal == nil || errors.Is(err, quota) {
+			refusal = err // Being out of requests passes, so it's the useful reason.
+		}
+	}
+	return "", refusal
+}
+
+func geminiWriter(keys ...string) writer {
+	ring := &keyring{keys: keys}
 	client := &http.Client{
 		Timeout:       20 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return func(ctx context.Context, rules, material string) (string, error) {
-		reply, err := generate(ctx, client, key, rules, []message{line("user", material)}, 1500)
+		ask := func(key string) (string, error) {
+			return generate(ctx, client, key, rules, []message{line("user", material)}, 1500)
+		}
+		reply, err := ring.try(ctx, ask)
 		if errors.Is(err, unavailable) && ctx.Err() == nil {
-			reply, err = generate(ctx, client, key, rules, []message{line("user", material)}, 1500) // Often only a moment.
+			reply, err = ring.try(ctx, ask) // Often only a moment.
 		}
 		return reply, err
 	}
 }
 
-func gemini(key string) responder {
+// Most answers take under a second or two, but now and then Google holds one for
+// up to 15. The same question sent again usually comes back at once.
+const secondTry = 1500 * time.Millisecond
+
+// hedged asks again if there is no answer after wait, and takes whichever
+// answer comes first. A quick failure is returned as it is.
+func hedged(ctx context.Context, wait time.Duration, first, second func(context.Context) (string, error)) (string, error) {
+	ctx, cancel := context.WithCancel(ctx) // Ends the slower one.
+	defer cancel()
+	type result struct {
+		text string
+		err  error
+	}
+	one, two := make(chan result, 1), make(chan result, 1)
+	run := func(ask func(context.Context) (string, error), to chan result) {
+		text, err := ask(ctx)
+		to <- result{text, err}
+	}
+	go run(first, one)
+	select {
+	case r := <-one:
+		return r.text, r.err
+	case <-time.After(wait):
+	}
+	go run(second, two)
+	var r result
+	select {
+	case r = <-one:
+		if r.err != nil {
+			if other := <-two; other.err == nil {
+				r = other
+			}
+		}
+	case r = <-two:
+		if r.err != nil {
+			r = <-one // The first one's reason counts.
+		}
+	}
+	return r.text, r.err
+}
+
+func gemini(keys ...string) responder {
+	ring := &keyring{keys: keys}
 	client := &http.Client{
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	// A connection of its own, in case the first one is what's stuck.
+	fresh := &http.Client{
+		Timeout:       client.Timeout,
+		CheckRedirect: client.CheckRedirect,
+		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second},
+	}
 	return func(ctx context.Context, turns []message) (string, error) {
-		return generate(ctx, client, key, instructions, turns, 512)
+		with := func(client *http.Client) func(context.Context) (string, error) {
+			return func(ctx context.Context) (string, error) {
+				return ring.try(ctx, func(key string) (string, error) {
+					return generate(ctx, client, key, instructions, turns, 512)
+				})
+			}
+		}
+		return hedged(ctx, secondTry, with(client), with(fresh))
 	}
 }
 
