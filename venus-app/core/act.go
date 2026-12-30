@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -67,6 +68,20 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 	}
 	if err != nil && !(must && (errors.Is(err, quota) || errors.Is(err, unavailable))) {
 		return "", err
+	}
+	if own && err == nil && invented(reply, x.recall.known()) {
+		again, failed := p.consult(ctx, x, text, style+p.lookups.style(asked || more)+inventedStyle)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		switch {
+		case failed == nil && !invented(again, x.recall.known()):
+			reply = again
+		case canSearch:
+			reply = "SEARCH: " + text
+		default:
+			return "", searchError{noPrice}
+		}
 	}
 	need, ok := parseLookup(reply)
 	if ok && need.topic != "" && !asked {
@@ -145,6 +160,27 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 	}
 	x.live = true
 	return answer, nil
+}
+
+var (
+	dollars  = regexp.MustCompile(`\$ ?\d[\d,.]*`)
+	nowWords = []string{" trading ", " trades ", " traded ", " today ", " currently ", " right now ", " share ", " shares ", " for the day ", " on the day "}
+)
+
+const inventedStyle = "\n\n(You don't know current prices, so never state one from memory. Look it up in the way described above.)"
+
+// invented spots a current price that nobody looked up. 3.1 Flash-Lite makes
+// them up now and then, and they sound just like real ones.
+func invented(reply, known string) bool {
+	if orders(reply) || !mentions(reply, nowWords) {
+		return false
+	}
+	for _, a := range dollars.FindAllString(reply, -1) {
+		if !strings.Contains(known, strings.TrimRight(a, ".,")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *panel) giveNews(ctx context.Context, x *exchange, topic, words string) (string, error) {

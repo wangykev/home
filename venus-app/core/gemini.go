@@ -15,7 +15,13 @@ import (
 	"time"
 )
 
-const geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+// On a free key in December 2026, 3.1 Flash-Lite answered in about 0.6 seconds,
+// while 3.5 often took 3 to 15 or was overloaded. Google retires 3.1 on May 7, 2027.
+const (
+	geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
+	backupURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+)
+
 const instructions = "You are Venus, a voice assistant. Answer in one or two concise, natural sentences suitable for speech. Use plain text. Resolve follow-ups from this conversation. Ask a short question if unclear. You have no device control, live sensors, web access or tools. Never claim you performed an action."
 
 type part struct {
@@ -82,23 +88,30 @@ func geminiWriter(keys ...string) writer {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return func(ctx context.Context, rules, material string) (string, error) {
-		ask := func(key string) (string, error) {
-			return generate(ctx, client, key, rules, []message{line("user", material)}, 1500)
+		ask := func(address string) (string, error) {
+			return ring.try(ctx, func(key string) (string, error) {
+				return generate(ctx, client, address, key, rules, []message{line("user", material)}, 1500)
+			})
 		}
-		reply, err := ring.try(ctx, ask)
-		if errors.Is(err, unavailable) && ctx.Err() == nil {
-			reply, err = ring.try(ctx, ask) // Often only a moment.
+		reply, err := ask(geminiURL)
+		if refused(err) && ctx.Err() == nil {
+			reply, err = ask(backupURL)
 		}
 		return reply, err
 	}
 }
 
-// Most answers take under a second or two, but now and then Google holds one for
-// up to 15. The same question sent again usually comes back at once.
+// Now and then Google holds a request for up to 15 seconds, or says a model is
+// overloaded. The other model is rarely slow at the same moment.
 const secondTry = 1500 * time.Millisecond
 
-// hedged asks again if there is no answer after wait, and takes whichever
-// answer comes first. A quick failure is returned as it is.
+// refused says another model might still answer.
+func refused(err error) bool {
+	return errors.Is(err, unavailable) || errors.Is(err, slow) || errors.Is(err, quota) || errors.Is(err, denied) || errors.Is(err, noCredit)
+}
+
+// hedged asks the second one if the first refuses or hasn't answered after
+// wait, and takes whichever answer comes first.
 func hedged(ctx context.Context, wait time.Duration, first, second func(context.Context) (string, error)) (string, error) {
 	ctx, cancel := context.WithCancel(ctx) // Ends the slower one.
 	defer cancel()
@@ -114,6 +127,11 @@ func hedged(ctx context.Context, wait time.Duration, first, second func(context.
 	go run(first, one)
 	select {
 	case r := <-one:
+		if refused(r.err) && ctx.Err() == nil {
+			if text, err := second(ctx); err == nil {
+				return text, nil
+			}
+		}
 		return r.text, r.err
 	case <-time.After(wait):
 	}
@@ -140,32 +158,27 @@ func gemini(keys ...string) responder {
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	// A connection of its own, in case the first one is what's stuck.
-	fresh := &http.Client{
-		Timeout:       client.Timeout,
-		CheckRedirect: client.CheckRedirect,
-		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second},
-	}
+	backup := &keyring{keys: keys} // Limits are per model too.
 	return func(ctx context.Context, turns []message) (string, error) {
-		with := func(client *http.Client) func(context.Context) (string, error) {
+		with := func(address string, ring *keyring) func(context.Context) (string, error) {
 			return func(ctx context.Context) (string, error) {
 				return ring.try(ctx, func(key string) (string, error) {
-					return generate(ctx, client, key, instructions, turns, 512)
+					return generate(ctx, client, address, key, instructions, turns, 512)
 				})
 			}
 		}
-		return hedged(ctx, secondTry, with(client), with(fresh))
+		return hedged(ctx, secondTry, with(geminiURL, ring), with(backupURL, backup))
 	}
 }
 
-func generate(ctx context.Context, client *http.Client, key, rules string, turns []message, most int) (string, error) {
+func generate(ctx context.Context, client *http.Client, address, key, rules string, turns []message, most int) (string, error) {
 	var result struct {
 		Candidates []struct {
 			Content      message
 			FinishReason string
 		}
 	}
-	err := geminiPost(ctx, client, geminiURL, key, map[string]any{
+	err := geminiPost(ctx, client, address, key, map[string]any{
 		"systemInstruction": line("", rules),
 		"contents":          turns,
 		"generationConfig":  map[string]any{"maxOutputTokens": most},

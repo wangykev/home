@@ -313,3 +313,27 @@ func TestStandings(t *testing.T) {
 		t.Error("ordinals")
 	}
 }
+
+func TestInventedPrices(t *testing.T) {
+	for reply, want := range map[string]bool{
+		"Lucid is currently trading at $2.26, down about 1.3% for the day.": true,
+		"Rivian closed at $12.80 today.":                                    false, // Known.
+		"A gallon of milk is about $4.":                                     false,
+		"PRICE: LCID":                                                       false,
+		"Paris is lovely today.":                                            false,
+	} {
+		if got := invented(reply, "Rivian is up 0.7% today at $12.80."); got != want {
+			t.Errorf("%q = %v", reply, got)
+		}
+	}
+	// Without a price feed or search it says so, rather than passing one on.
+	asked := 0
+	p := newPanel(panelConfig{lookups: newLive("", ""), respond: func(context.Context, []message) (string, error) {
+		asked++
+		return "Lucid is currently trading at $2.26.", nil
+	}})
+	x := exchange{Question: "How is Lucid doing?"}
+	if err := p.carryOut(context.Background(), &x); !errors.Is(err, noPrice) || asked != 2 {
+		t.Errorf("answer = %q, %v after %d", x.Answer, err, asked)
+	}
+}

@@ -647,7 +647,8 @@ Free-tier prompts and replies may be reviewed. Use non-sensitive examples
 and tell everyone within earshot when the trial is running. Whisper and the
 wake detector run on the Pi. In Gemini mode, Core sends the completed
 transcript, instructions and up to four recent question/answer pairs to
-`gemini-3.5-flash-lite` over HTTPS. The terminal displays transcripts and
+`gemini-3.1-flash-lite` over HTTPS, or to `gemini-3.5-flash-lite` when that is
+slow or refuses. The terminal displays transcripts and
 replies. Audio stays on the Pi. Terminal scrollback can retain text.
 
 ### Stage from the Mac

@@ -210,7 +210,8 @@ func TestHedged(t *testing.T) {
 		err           error
 	}{
 		"quick":            {ask(0, "one", nil), unused, "one", nil},
-		"quick failure":    {ask(0, "", quota), unused, "", quota},
+		"quick refusal":    {ask(0, "", unavailable), ask(0, "two", nil), "two", nil},
+		"offline":          {ask(0, "", unreachable), unused, "", unreachable},
 		"stuck":            {ask(long, "one", nil), ask(0, "two", nil), "two", nil},
 		"second refused":   {ask(3*wait, "one", nil), ask(0, "", quota), "one", nil},
 		"first fails late": {ask(3*wait, "", unavailable), ask(5*wait, "two", nil), "two", nil},

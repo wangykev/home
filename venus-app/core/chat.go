@@ -272,7 +272,7 @@ func chatTrial(mode string, args []string) error {
 		if voice = speechFromEnv(); voice != nil {
 			output = "answers go to ElevenLabs to be spoken"
 		}
-		fmt.Println("Gemini 3.5 Flash-Lite | active transcripts and recent turns go to Google | " + output)
+		fmt.Println("Gemini Flash-Lite | active transcripts and recent turns go to Google | " + output)
 		args = append([]string{"--gemini"}, args...)
 	}
 
@@ -302,7 +302,7 @@ func chatTrial(mode string, args []string) error {
 }
 
 func typedChat(respond responder, input io.Reader, output io.Writer) error {
-	fmt.Fprintln(output, "Gemini 3.5 Flash-Lite | typed test | mic off | /reset clears history | /quit exits")
+	fmt.Fprintln(output, "Gemini Flash-Lite | typed test | mic off | /reset clears history | /quit exits")
 	d := dialogue{respond: respond}
 	scanner := bufio.NewScanner(input)
 	for {
