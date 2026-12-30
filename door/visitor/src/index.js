@@ -16,6 +16,9 @@
 //   GET  /api/guests                   Home Assistant: who's on the guest list
 //   POST /api/guests                   Home Assistant: {"action":"add","names":"Alex, Sam","hours":4}
 //                                      / {"action":"remove","name":"Alex"} / {"action":"clear"}
+//   GET  /api/arrivals                 Home Assistant: who was let in and not yet welcomed
+//   POST /api/arrivals                 marks them welcomed and says what the wall should show;
+//                                      {"still_open":true} adds them to the welcome already up
 //                                      (all need "Authorization: Bearer <HA_API_TOKEN>")
 //
 // Normally the visitor side can only send a notification: opening the door
@@ -37,6 +40,7 @@ import { notify, parseResidents, pickRecipients } from './notify.js';
 import * as pages from './pages.js';
 import { VISIT_WINDOW_MS, PAGE_MS, cleanName, rebuzzLeftMs } from './visit.js';
 import { PARTY_HOURS, clock, partyDelayMs } from './party.js';
+import { welcomeText } from './wall.js';
 import { GUEST_HOURS, GUEST_MAX_HOURS, nameKey, splitNames, validGuestHours } from './guests.js';
 
 // The Durable Object class has to be exported from the main module.
@@ -109,7 +113,7 @@ async function route(request, env, ctx) {
     if (method === 'POST') return approve(env, ctx, parts[1]);
   }
 
-  if (parts[0] === 'api' && ['party', 'guests'].includes(parts[1]) && parts.length === 2) {
+  if (parts[0] === 'api' && ['party', 'guests', 'arrivals'].includes(parts[1]) && parts.length === 2) {
     // Unknown unless Home Assistant has been given a token, and to anyone
     // without it: the same 404 as any other path.
     if (!env.HA_API_TOKEN || !safeEqual(request.headers.get('Authorization'), `Bearer ${env.HA_API_TOKEN}`)) {
@@ -118,6 +122,16 @@ async function route(request, env, ctx) {
     if (parts[1] === 'party') {
       if (method === 'GET') return json(partyJson(await house(env).getParty()));
       if (method === 'POST') return partyApi(request, env, ctx);
+    } else if (parts[1] === 'arrivals') {
+      if (method === 'GET') {
+        const fresh = await house(env).newArrivals();
+        return json(arrivalsJson(fresh, fresh));
+      }
+      if (method === 'POST') {
+        const body = await request.json().catch(() => null);
+        const { fresh, shown } = await house(env).welcome(body?.still_open === true);
+        return json(arrivalsJson(fresh, shown));
+      }
     } else {
       if (method === 'GET') return json(guestsJson(await house(env).getGuests(), env));
       if (method === 'POST') return guestsApi(request, env);
@@ -512,6 +526,12 @@ function guestsJson(guests, env) {
       arrived_iso: g.arrivedAt ? new Date(g.arrivedAt).toISOString() : null,
     })),
   };
+}
+
+// count: how many are new. names and text: everyone the wall should show, with
+// text laid out for it (wall.js).
+function arrivalsJson(fresh, shown) {
+  return { count: fresh.length, names: shown, text: shown.length ? welcomeText(shown) : '' };
 }
 
 function partyJson(party) {

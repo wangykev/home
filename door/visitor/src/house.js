@@ -13,7 +13,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { PARTY_HOURS } from './party.js';
-import { REBUZZ_GAP_MS, rebuzzLeftMs } from './visit.js';
+import { REBUZZ_GAP_MS, WELCOME_SHOWN_MS, WELCOME_WINDOW_MS, rebuzzLeftMs } from './visit.js';
 import { GUEST_MAX, nameKey, nameMatches, validGuestHours } from './guests.js';
 import { randomId } from './sign.js';
 
@@ -128,6 +128,34 @@ export class House extends DurableObject {
     if (prev.lastBuzzAt) visit.lastBuzzAt = prev.lastBuzzAt;
     else delete visit.lastBuzzAt;
     await this.ctx.storage.put(`visit:${id}`, visit);
+  }
+
+  // Visits let in recently that haven't been welcomed on the wall, earliest
+  // first, as [key, visit].
+  async unwelcomed(now) {
+    return [...(await this.ctx.storage.list({ prefix: 'visit:' }))]
+      .filter(([, v]) => v.status === 'approved' && !v.welcomedAt && now - v.approvedAt <= WELCOME_WINDOW_MS)
+      .sort(([, a], [, b]) => a.approvedAt - b.approvedAt);
+  }
+
+  async newArrivals(now = Date.now()) {
+    return (await this.unwelcomed(now)).map(([, v]) => v.name);
+  }
+
+  // Marks the new arrivals welcomed and returns who the wall should show. If
+  // the door has stayed open since the last welcome and that one is still up,
+  // the new people join it: "ALEX", then "ALEX & JAX".
+  async welcome(stillOpen, now = Date.now()) {
+    const visits = await this.unwelcomed(now);
+    const fresh = visits.map(([, v]) => v.name);
+    if (!fresh.length) return { fresh, shown: [] };
+    for (const [key, v] of visits) await this.ctx.storage.put(key, { ...v, welcomedAt: now });
+
+    const last = await this.ctx.storage.get('welcome');
+    const joined = stillOpen && last && now - last.at < WELCOME_SHOWN_MS;
+    const shown = joined ? [...last.names, ...fresh] : fresh;
+    await this.ctx.storage.put('welcome', { at: now, names: shown });
+    return { fresh, shown };
   }
 
   wake(id) {

@@ -18,6 +18,14 @@ export const REBUZZ_WINDOW_MS = 2 * 60 * 1000;
 export const REBUZZ_MAX = 3;
 export const REBUZZ_GAP_MS = 6 * 1000;
 
+// How long after being let in a visitor still gets a welcome on the split-flap
+// wall when the apartment door opens.
+export const WELCOME_WINDOW_MS = 10 * 60 * 1000;
+
+// How long a welcome stays on the wall. Keep in step with `seconds` in
+// homeassistant/packages/welcome.yaml.
+export const WELCOME_SHOWN_MS = 2 * 60 * 1000;
+
 // Room for a group: "Sam, Alex & Jordan".
 const NAME_MAX = 80;
 

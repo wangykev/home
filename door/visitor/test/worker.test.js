@@ -4,7 +4,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { makeHouseNamespace } from './support/fake-house.js';
-import { cleanName, VISIT_WINDOW_MS, REBUZZ_WINDOW_MS, REBUZZ_MAX, REBUZZ_GAP_MS } from '../src/visit.js';
+import { cleanName, WELCOME_WINDOW_MS, WELCOME_SHOWN_MS, VISIT_WINDOW_MS, REBUZZ_WINDOW_MS, REBUZZ_MAX, REBUZZ_GAP_MS } from '../src/visit.js';
 import { sign, verify } from '../src/sign.js';
 import { nameMatches, splitNames, GUEST_MAX } from '../src/guests.js';
 
@@ -828,3 +828,75 @@ test('the guest list API rejects bad requests', async () => {
   assert.equal(storedGuests().length, 0);
 });
 
+// ---------------------------------------------------------------- arrivals ---
+
+const arrivals = async (method, body) =>
+  (
+    await req('/api/arrivals', {
+      method,
+      headers: { Authorization: `Bearer ${env.HA_API_TOKEN}` },
+      body: body && JSON.stringify(body),
+    })
+  ).json();
+const doorOpens = async () => (await arrivals('POST', { still_open: false })).text;
+const stillOpen = async () => (await arrivals('POST', { still_open: true })).text;
+let visits = 0;
+const letIn = (name, at = Date.now()) =>
+  env.HOUSE.get().createVisit(`v${visits++}`, { name, createdAt: at, status: 'approved', approvedAt: at, notified: [] });
+
+test('the arrivals API is invisible without the Home Assistant token', async () => {
+  assert.equal((await req('/api/arrivals')).status, 404);
+  assert.equal((await post('/api/arrivals')).status, 404);
+});
+
+test('a visitor is welcomed once, and only after being let in', async () => {
+  await visit('Alex');
+  assert.equal(await doorOpens(), '', 'still waiting downstairs');
+  await post(linkPath(ntfyCalls()[0]));
+  assert.equal((await arrivals('GET')).count, 1);
+  assert.deepEqual(await arrivals('POST'), { count: 1, names: ['Alex'], text: 'WELCOME ALEX' }, 'GET does not use it up');
+  assert.equal(await stillOpen(), '');
+  assert.equal(await doorOpens(), '');
+});
+
+test('a guest let in while the door stays open joins the welcome', async () => {
+  await letIn('Alex');
+  assert.equal(await doorOpens(), 'WELCOME ALEX');
+  await letIn('Jax');
+  assert.equal(await stillOpen(), 'WELCOME\nALEX & JAX');
+  assert.equal(await stillOpen(), '', 'nobody new, so the wall is left alone');
+});
+
+test('once the door has closed, only the new guest is welcomed', async () => {
+  await letIn('Alex');
+  assert.equal(await doorOpens(), 'WELCOME ALEX');
+  await letIn('Jax');
+  assert.equal(await doorOpens(), 'WELCOME JAX');
+});
+
+test('a welcome that has left the wall is not repeated, even with the door still open', async () => {
+  const h = env.HOUSE.get();
+  const now = Date.now();
+  await letIn('Alex', now);
+  await h.welcome(false, now);
+  await letIn('Jax', now);
+  assert.deepEqual((await h.welcome(true, now + WELCOME_SHOWN_MS)).shown, ['Jax']);
+});
+
+test('someone who steps out and checks in again is welcomed again', async () => {
+  await letIn('Alex');
+  assert.equal(await doorOpens(), 'WELCOME ALEX');
+  assert.equal(await doorOpens(), '', 'not without checking in');
+  await letIn('Alex');
+  assert.equal(await doorOpens(), 'WELCOME ALEX');
+  await letIn('alex');
+  assert.equal(await stillOpen(), 'WELCOME ALEX', 'never "ALEX & ALEX"');
+});
+
+test('people let in before the door opens are welcomed together, stale ones not at all', async () => {
+  const now = Date.now();
+  await letIn('Sam', now - 1000);
+  await letIn('Alex', now - 60 * 1000);
+  await letIn('Late', now - WELCOME_WINDOW_MS - 1000);
+  assert.equal(await doorOpens(), 'WELCOME\nALEX & SAM');
+});
