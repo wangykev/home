@@ -47,7 +47,7 @@ func TestBoardIsRemembered(t *testing.T) {
 
 	ask("Put dinner at 7 on the board", "DINNER AT 7")
 	// Long after, the board still counts, though the talk is over.
-	p.chat.last = time.Now().Add(-time.Hour)
+	p.chat.last = time.Now().Add(-4 * time.Hour)
 	ask("Who is cooking?", "I don't know.")
 	if len(sent) != 1 || !strings.Contains(prompt(), "The board shows: DINNER AT 7. It comes down in about") || !strings.Contains(prompt(), "“Put dinner at 7 on the board”") {
 		t.Errorf("sent %d messages, %s", len(sent), prompt())
@@ -67,6 +67,11 @@ func TestBoardIsRemembered(t *testing.T) {
 	if _, until := p.board.ours(); !until.IsZero() || onBoard(p) != "DINNER AT 8" {
 		t.Errorf("always until %v, board %q", until, onBoard(p))
 	}
+	ask("Show me two colors", "RED / BLUE")
+	if v := p.board.view(context.Background()); strings.TrimSpace(v.Lines[0]) != "RED" {
+		t.Errorf("rows = %q", v.Lines)
+	}
+	ask("Put dinner at 8 on the board", "DINNER AT 8")
 	// An edit asked for as board text isn't shown as it is.
 	ask("Add dessert to the board", "EDIT: DINNER AT 8 / DESSERT AT 9")
 	if onBoard(p) != "DINNER AT 8 DESSERT AT 9" {
@@ -107,11 +112,11 @@ func TestBoardIsRemembered(t *testing.T) {
 
 func TestRemembering(t *testing.T) {
 	c := newConversation()
-	for i := range 9 {
+	for i := range 70 {
 		c.record(exchange{Question: fmt.Sprint(i), Answer: strings.Repeat("é", 2000)}, "")
 	}
 	past := c.past()
-	if len(past) != keepTurns || past[keepTurns-1].asked != "8" || len(past[0].said) > turnText+4 {
+	if len(past) != keepBytes/(turnText+6) || past[len(past)-1].asked != "69" || len(past[0].said) > turnText+4 {
 		t.Errorf("%d turns, %d bytes", len(past), len(past[0].said))
 	}
 	c.record(exchange{Question: "x", Board: []string{"HI", "YOU"}, Answer: "the story"}, "")
@@ -124,6 +129,11 @@ func TestRemembering(t *testing.T) {
 	}
 	if got := boardOrder([]string{"MYSTERY", "GOOGLE HACKED"}, "a\nHackers broke into Google."); got != "a\nHackers broke into Google." {
 		t.Errorf("unmatched = %q", got)
+	}
+	for text, want := range map[string]string{"You have none. Would you like to get some?": "You have none.", "Rum or gin?": "Rum or gin?", "It depends. Which one do you mean?": "It depends. Which one do you mean?", "Would you like tea?": "Would you like tea?"} {
+		if got := withoutOffer(text); got != want {
+			t.Errorf("withoutOffer(%q) = %q", text, got)
+		}
 	}
 	c.clear()
 	if n, _, _ := c.memory(); n != 0 || len(c.past()) != 0 || c.lastText != "" {
@@ -223,10 +233,10 @@ func TestFollowUps(t *testing.T) {
 		{seed: []said{news}, old: true, q: "Explain the second one up there", say: "reaves|saved"},
 		{seed: []said{news, paris}, q: "What's the top story on the board about?", say: "google|saved"},
 		{seed: []said{news, egg}, q: "Which team got Reaves?", look: "-", say: "chicago"},
-		{seed: []said{dinner}, old: true, q: "What time is dinner?", look: "-", say: "7"},
+		{seed: []said{dinner}, old: true, q: "What time is dinner?", look: "-", say: "7|seven"},
 		{seed: []said{long}, old: true, q: "Tell me more about the last one", look: "reaves|lakers"},
 		{seed: []said{long}, q: "Tell me more about the last one", look: "reaves|lakers"},
-		{seed: []said{long}, q: "What's the last one about?", look: "-", say: "reaves|lakers"},
+		{seed: []said{long}, q: "What's the last one about?", say: "reaves|lakers|saved", not: "nasa"},
 		{seed: []said{long}, old: true, q: "What's the first one about?", look: "-", say: "inflation|stocks"},
 		// A new message replaces the old one.
 		{seed: []said{news}, q: "Put dinner at 7 on the board", look: "-", board: "DINNER AT 7", gone: "GOOGLE"},
@@ -281,7 +291,7 @@ func TestFollowUps(t *testing.T) {
 				p.chat.record(x, "")
 			}
 			if c.old {
-				p.chat.last = time.Now().Add(-time.Hour)
+				p.chat.last = time.Now().Add(-4 * time.Hour)
 			}
 			searched = ""
 			x := exchange{Question: c.q}

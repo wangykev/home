@@ -190,10 +190,75 @@ async function catchUp() {
   } catch { /* The next update tries again. */ } finally { catching = false; }
 }
 
+/* ---------- timers ---------- */
+
+let skew = 0;          // How far this device's clock is from Core's.
+let rang = new Set();  // Timers already announced here.
+let sound = null;
+
+function chime() {
+  try {
+    sound ||= new AudioContext();
+    sound.resume();
+    [880, 1175, 1568].forEach((hz, i) => {
+      const o = sound.createOscillator(), g = sound.createGain(), at = sound.currentTime + i * .18;
+      o.frequency.value = hz;
+      g.gain.setValueAtTime(.0001, at);
+      g.gain.exponentialRampToValueAtTime(.25, at + .02);
+      g.gain.exponentialRampToValueAtTime(.0001, at + .5);
+      o.connect(g).connect(sound.destination);
+      o.start(at); o.stop(at + .55);
+    });
+  } catch { /* No sound here. The timer still shows. */ }
+}
+// Browsers allow sound only after a click or a key.
+const unlock = () => { try { sound ||= new AudioContext(); sound.resume(); } catch { /* same */ } };
+addEventListener('pointerdown', unlock, { once: true });
+addEventListener('keydown', unlock, { once: true });
+
+function clock(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000)), two = n => String(n).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s % 3600 / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+
+function renderTimers() {
+  const list = status?.timers || [];
+  const box = $('timers');
+  box.hidden = !list.length;
+  const key = list.map(t => t.id + (t.done ? 'd' : '')).join();
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.replaceChildren(...list.map(t => {
+      const b = el('button', { type: 'button', className: 'quiet', textContent: t.done ? 'Stop' : 'Cancel' });
+      b.setAttribute('aria-label', `${b.textContent} ${t.name}`);
+      b.addEventListener('click', async () => {
+        try { status.timers = (await call('POST', '/api/timers', { id: t.id })).timers; renderTimers(); } catch { /* the next update shows it */ }
+      });
+      return el('li', { className: t.done ? 'done' : '' }, el('span', { className: 'name', textContent: t.name }), el('span', { className: 'left' }), b);
+    }));
+  }
+  list.forEach((t, i) => { box.children[i].querySelector('.left').textContent = t.done ? 'Done' : clock(new Date(t.end) - Date.now() - skew); });
+  for (const t of list.filter(t => t.done && !rang.has(t.id))) {
+    rang.add(t.id);
+    const text = `${/timer$/.test(t.name) ? 'Your ' + t.name : 'The timer for ' + t.name} is done.`;
+    $('ringing').textContent = text;
+    if ($('speak').checked) say(text, true);
+  }
+}
+let beat = 0;
+setInterval(() => {
+  if (!status || app?.lock) return;
+  renderTimers();
+  if (status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000) && beat++ % 4 === 0) chime();
+}, 1000);
+
 function apply(next) {
   status = next;
+  skew = new Date(next.now) - Date.now();
+  renderTimers();
   catchUp();
   renderStatus();
+  if (next.events.length && next.events[next.events.length - 1].id !== lastEvent) pollBar();
   renderEvents();
 }
 
@@ -310,6 +375,10 @@ function turn(x, i) {
   const reply = [];
   if (x.to !== 'board' || !x.board || x.sources || x.queries) reply.push(el('div', { className: 'a', textContent: x.answer }));
   if (x.board) reply.push(flaps(center(x.board)));
+  if (x.details) {
+    const [title, ...rest] = x.details.split('\n');
+    reply.push(el('details', { className: 'full' }, el('summary', { textContent: title }), el('div', { textContent: rest.join('\n') })));
+  }
   const link = (text, href) => el('a', { textContent: text, href, target: '_blank', rel: 'noopener noreferrer' });
   const row = (label, links) => links.length && reply.push(el('p', { className: 'from' }, el('span', { textContent: label }), ...links));
   row('Sources', (x.sources || []).filter(s => s.url.startsWith('https://')).map(s => link(s.title, s.url)));
@@ -337,7 +406,7 @@ function renderMemory() {
   if (memoryEnds && Date.now() > memoryEnds) { memoryEnds = 0; app.remembered = 0; }
   const n = app.remembered;
   $('memory').textContent = !app.chat ? '' : n
-    ? `Remembers the last ${n === 1 ? 'question' : n + ' questions'} for 10 minutes`
+    ? `Remembers the last ${n === 1 ? 'question' : n + ' questions'}`
     : app.board ? 'Remembers what’s on the board' : app.exchanges.length ? 'Your next question starts fresh' : '';
 }
 
@@ -635,6 +704,43 @@ async function setLight(l, on, brightness) {
   if (!problem) setTimeout(pollLights, 1500); // Wi-Fi lights can report late.
 }
 
+/* ---------- bar ---------- */
+
+let bar = null;
+async function pollBar() {
+  if (!app || app.lock || $('home').hidden) return;
+  try { bar = await call('GET', '/api/bar'); $('bar-note').textContent = bar.saved ? '' : 'Core has nowhere to save this, so it ends when Core restarts. The README explains how to set a folder.'; } catch (err) { $('bar-note').textContent = err.message; }
+  renderBar();
+}
+async function changeBar(body) {
+  try { bar = await call('POST', '/api/bar', body); $('bar-note').textContent = ''; renderBar(); return true; } catch (err) { $('bar-note').textContent = err.message; return false; }
+}
+function renderBar() {
+  if (!bar) return;
+  for (const f of document.querySelectorAll('.bar form')) {
+    const list = bar[f.dataset.do];
+    f.querySelector('ul').replaceChildren(...(list.length ? list.map(name => {
+      const b = el('button', { type: 'button', className: 'quiet', textContent: 'Remove' });
+      b.setAttribute('aria-label', `Remove ${name}`);
+      b.addEventListener('click', async () => { if (await changeBar({ do: 'out', name })) f.querySelector('input').focus(); });
+      return el('li', {}, el('span', { textContent: name }), b);
+    }) : [el('li', { className: 'note', textContent: 'Nothing yet' })]));
+  }
+  $('bar-list').hidden = !bar.list;
+  if (bar.list) {
+    const l = bar.list, part = (name, items) => items?.length ? `${name}:\n- ${items.join('\n- ')}` : '';
+    $('bar-list').querySelector('summary').textContent = `Shopping list: ${l.want}`;
+    $('bar-list').querySelector('div').textContent = [`Drinks: ${l.drinks}`, part('Alcohol to get', l.alcohol), part('Mixers to get', l.mixers), part('You already have', l.have)].filter(Boolean).join('\n\n');
+  }
+}
+for (const f of document.querySelectorAll('.bar form')) {
+  f.addEventListener('submit', async e => {
+    e.preventDefault();
+    const input = f.querySelector('input');
+    if (input.value.trim() && await changeBar({ do: f.dataset.do, name: input.value })) input.value = '';
+  });
+}
+
 /* ---------- settings ---------- */
 
 const sec = v => `${+(v / 1000).toFixed(2)} s`;
@@ -760,7 +866,7 @@ function showTab(name, remember = true) {
   }
   if (remember) history.replaceState(null, '', '#' + name);
   if (name === 'talk') { fit(); toBottom(); }
-  if (name === 'home') { renderBoard(); pollBoard(); renderLights(); pollLights(); }
+  if (name === 'home') { renderBoard(); pollBoard(); renderLights(); pollLights(); pollBar(); }
 }
 TABS.forEach((t, i) => {
   $('tab-' + t).addEventListener('click', () => showTab(t));

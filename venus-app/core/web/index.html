@@ -54,6 +54,8 @@
     </aside>
 
     <div class="work">
+      <ul id="timers" class="timers" aria-label="Timers" hidden></ul>
+      <p id="ringing" class="sr" role="alert"></p>
       <div class="tabs" role="tablist" aria-label="Sections">
         <button role="tab" id="tab-talk" aria-controls="talk" type="button">Talk</button>
         <button role="tab" id="tab-home" aria-controls="home" type="button">Home</button>
@@ -114,6 +116,27 @@
           <p id="lights-note" class="note" role="status"></p>
           <ul id="lights" class="lights"></ul>
         </div>
+        <h2 class="gap">Bar</h2>
+        <p id="bar-note" class="note" role="status"></p>
+        <div class="bar">
+          <form data-do="alcohol">
+            <h3>Alcohol</h3>
+            <p class="note">Stays until it runs out.</p>
+            <ul></ul>
+            <label class="sr" for="bar-alcohol">Add alcohol</label>
+            <input id="bar-alcohol" maxlength="200" placeholder="Vodka, triple sec" autocomplete="off">
+            <button type="submit">Add</button>
+          </form>
+          <form data-do="mixers">
+            <h3>Tonight’s mixers</h3>
+            <p class="note">Start empty every day.</p>
+            <ul></ul>
+            <label class="sr" for="bar-mixers">Add mixers</label>
+            <input id="bar-mixers" maxlength="200" placeholder="Lime juice, soda water" autocomplete="off">
+            <button type="submit">Add</button>
+          </form>
+        </div>
+        <details id="bar-list" class="full" hidden><summary></summary><div></div></details>
         <h2 class="gap">Where replies go</h2>
         <p class="lead">These words put a reply on the board. Everything else is spoken, or shown in Talk when you type it.</p>
         <dl class="says">
@@ -123,6 +146,8 @@
           <div><dt>Show me that</dt><dd>Shows the last answer</dd></div>
           <div><dt>Show and tell me</dt><dd>Does both</dd></div>
           <div><dt>Turn on, turn off, set, dim</dt><dd>“Turn off the bedroom light”. Hints like “it’s dark in here” work too</dd></div>
+          <div><dt>Show me the ingredients, the next step, the timer</dt><dd>While you cook or build something. “Next page” turns a long list</dd></div>
+          <div><dt>Show me my alcohol, the mixers, the shopping list</dt><dd>What’s in your bar, or what to buy for a party</dd></div>
           <div><dt>Take that down, clear the board</dt><dd>Removes Venus’s message, or blanks everything</dd></div>
         </dl>
       </section>

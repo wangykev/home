@@ -93,7 +93,7 @@ func TestPanelConversation(t *testing.T) {
 	if x := ask("three"); x["answer"] != "+++three" {
 		t.Fatalf("after failure = %v", x)
 	}
-	// Ten quiet minutes start over.
+	// Three quiet hours start over.
 	p.chat.last = time.Now().Add(-contextLife - time.Second)
 	if x := ask("four"); x["answer"] != "four" || x["fresh"] != true {
 		t.Fatalf("after a quiet spell = %v", x)
@@ -102,7 +102,7 @@ func TestPanelConversation(t *testing.T) {
 	b.want(400, "POST", "/api/ask", `{"text":"`+strings.Repeat("a", maxQuestion+1)+`"}`)
 	// Everyone shares it.
 	other := openPanel(t, p)
-	if got := other.want(200, "GET", "/api/state", ""); len(got["exchanges"].([]any)) != 4 || got["remembered"] != 1.0 || got["memory_ms"].(float64) < 590000 {
+	if got := other.want(200, "GET", "/api/state", ""); len(got["exchanges"].([]any)) != 4 || got["remembered"] != 1.0 || got["memory_ms"].(float64) < 10790000 {
 		t.Errorf("another browser sees %v", got)
 	}
 	if x := other.want(200, "POST", "/api/ask", `{"text":"five"}`)["exchange"].(map[string]any); x["answer"] != "+five" {
@@ -111,8 +111,12 @@ func TestPanelConversation(t *testing.T) {
 	if x := ask("Never mind."); x["answer"] != "Okay." {
 		t.Errorf("never mind = %v", x)
 	}
-	if x := ask("six"); x["answer"] != "six" || x["fresh"] != true {
-		t.Errorf("after never mind = %v", x)
+	if x := ask("six"); x["answer"] != "+six" {
+		t.Errorf("never mind should drop only the last question: %v", x)
+	}
+	ask("New conversation")
+	if x := ask("seven"); x["answer"] != "seven" || x["fresh"] != true {
+		t.Errorf("after a new conversation = %v", x)
 	}
 	b.want(200, "POST", "/api/clear", `{}`)
 	if got := b.want(200, "GET", "/api/state", ""); len(got["exchanges"].([]any)) != 0 {

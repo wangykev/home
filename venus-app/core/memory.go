@@ -15,27 +15,32 @@ import (
 // make sense. Whatever is on the board counts as said for as long as it's up.
 
 const (
-	contextLife = 10 * time.Minute // After the last exchange.
-	keepTurns   = 6
+	contextLife = 3 * time.Hour // After the last exchange. Long enough to cook something slowly.
+	keepTurns   = 60
+	keepBytes   = 16 << 10 // Of answers, newest first.
 	keepShown   = 5
 	turnText    = 1800 // Bytes of one answer to remember.
 )
 
 // referStyle goes with every question.
 const referStyle = "\n\n(Work out what they mean before answering. Something they name wins, wherever it came up. Words like “the board”, “up there” or “that sign” mean the board. " +
-	"Otherwise words like it, that, they, why and “what about” continue the latest thing said, or the board if nothing was said. “The second one” means the second item in the latest list, in its order. " +
+	"What they are working on step by step is still going, however long ago it was mentioned, and other questions don't end it. " +
+	"Otherwise words like it, that, they, why and “what about” continue the latest thing said in the last few minutes, or the board if nothing was. “The second one” means the second item in the latest list, in its order. " +
 	"A question that is complete by itself is a new topic: answer it without the earlier ones. If two meanings fit equally well, ask one short question. " +
 	"Give new information instead of repeating what they were already told. If the conversation and the board don't hold the answer, don't say it is unknown unless you looked it up. " +
-	"Don't end with an offer or a question, unless you need the answer. Never say you changed, added, saved or scheduled anything.%s)"
+	"Don't end with an offer or a question, unless you need the answer. Never say you changed, added, saved, set or scheduled anything, except with the replies below.%s)"
 
 // editStyle is added while a message of Venus's is up.
-const editStyle = " To change the message on the board, reply only with EDIT: and its complete new text, keeping everything they didn't ask to change, such as EDIT: DINNER AT 8. " +
-	"It has room for 3 lines of 16 characters. To keep it up longer, reply only with KEEP: and a number of minutes from now, or KEEP: ALWAYS."
+const editStyle = " If they want the message on the board itself changed, reply only with EDIT: and its complete new text, keeping everything they didn't ask to change, such as EDIT: DINNER AT 8. " +
+	"It has room for 3 lines of 16 characters." + keepStyle
+
+const keepStyle = " To keep what is on the board up longer, reply only with KEEP: and a number of minutes from now, or KEEP: ALWAYS."
 
 // turn is one exchange as Venus should remember it.
 type turn struct {
 	asked, said string
 	live        bool
+	at          time.Time
 }
 
 // shown is what is behind a message on the board.
@@ -53,6 +58,8 @@ type conversation struct {
 	mu        sync.Mutex
 	last      time.Time
 	turns     []turn
+	guides    []*guide // The current one is last.
+	pager     *pager   // The list on the board. Replaced, never changed.
 	shown     []shown
 	lastText  string // The last answer, for "show me that".
 	lastBrief string
@@ -84,7 +91,7 @@ func (c *conversation) past() []turn {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.current() == 0 {
-		c.turns = nil
+		c.turns, c.guides = nil, nil
 	}
 	return append([]turn(nil), c.turns...)
 }
@@ -120,11 +127,20 @@ func (c *conversation) record(x exchange, failure string) {
 		asked += "\n(The answer went on the board as: " + strings.Join(x.Board, " / ") + ")"
 	}
 	if x.forget {
-		c.turns, c.lastText, c.lastBrief = nil, "", ""
+		c.turns, c.guides, c.lastText, c.lastBrief = nil, nil, "", ""
+	} else if x.drop {
+		c.turns = c.turns[:max(len(c.turns)-1, 0)]
 	} else {
-		c.turns = append(c.turns, turn{asked, short(said, turnText), x.live})
+		c.turns = append(c.turns, turn{asked, short(said, turnText), x.live, time.Now()})
 		if len(c.turns) > keepTurns {
 			c.turns = append([]turn(nil), c.turns[1:]...)
+		}
+		size := 0
+		for i := len(c.turns) - 1; i >= 0; i-- {
+			if size += len(c.turns[i].asked) + len(c.turns[i].said); size > keepBytes {
+				c.turns = append([]turn(nil), c.turns[i+1:]...)
+				break
+			}
 		}
 	}
 	if failure != "" {
@@ -154,8 +170,62 @@ func (c *conversation) record(x exchange, failure string) {
 func (c *conversation) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.guides = nil
 	c.exchanges, c.turns, c.lastText, c.lastBrief = nil, nil, "", ""
 	c.version++
+}
+
+// guide is what they are working on, or nil.
+func (c *conversation) guide() *guide {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.guides) == 0 || time.Since(c.last) > contextLife && time.Since(c.guides[len(c.guides)-1].at) > contextLife {
+		return nil
+	}
+	g := *c.guides[len(c.guides)-1]
+	return &g
+}
+
+func (c *conversation) otherGuides() (out []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, g := range c.guides[:max(len(c.guides)-1, 0)] {
+		out = append(out, g.title)
+	}
+	return out
+}
+
+func (c *conversation) keepGuide(g *guide, instead bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if instead && len(c.guides) > 0 {
+		c.guides = c.guides[:len(c.guides)-1]
+	}
+	if c.guides = append(c.guides, g); len(c.guides) > keepGuides {
+		c.guides = append([]*guide(nil), c.guides[1:]...)
+	}
+}
+
+// switchGuide makes an earlier guide the current one again.
+func (c *conversation) switchGuide(title string) *guide {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, g := range c.guides {
+		if letters(g.title) == letters(title) {
+			c.guides = append(append(append([]*guide(nil), c.guides[:i]...), c.guides[i+1:]...), g)
+			copied := *g
+			return &copied
+		}
+	}
+	return nil
+}
+
+func (c *conversation) atStep(g *guide, n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.guides) > 0 && c.guides[len(c.guides)-1].title == g.title {
+		c.guides[len(c.guides)-1].step, c.guides[len(c.guides)-1].at = n, time.Now()
+	}
 }
 
 // behind finds what a message on the board was about. An older one can come
@@ -178,6 +248,8 @@ type recall struct {
 	board string // In words, for Gemini.
 	shown shown  // What is behind the board, if Venus knows.
 	ours  bool   // The board has a message of Venus's.
+	made  bool   // It is a step, a list or a timer.
+	extra string // The guide and timers.
 }
 
 func (p *panel) recall(ctx context.Context) recall {
@@ -208,6 +280,7 @@ func (p *panel) recall(ctx context.Context) recall {
 		return r
 	}
 	r.ours = v.Source == "venus"
+	r.made = r.ours && p.board.isMade()
 	r.board = "The board shows: " + text + "."
 	if v.Until != nil {
 		r.board += " It comes down in about " + count(max(1, int(time.Until(*v.Until).Minutes()+.5)), "minute") + "."
@@ -288,7 +361,11 @@ func ago(d time.Duration) string {
 
 func (r recall) messages() (out []message) {
 	for _, t := range r.turns {
-		out = append(out, line("user", t.asked), line("model", t.said))
+		asked := t.asked
+		if since := time.Since(t.at); since > 2*time.Minute {
+			asked += "\n(That was " + ago(since) + " ago.)"
+		}
+		out = append(out, line("user", asked), line("model", t.said))
 	}
 	return out
 }
@@ -302,10 +379,12 @@ func (r recall) style(fresh bool) string {
 	}
 	if fresh {
 		more += " What they want on the board now replaces all of that, so write only the new message."
+	} else if r.made {
+		more += keepStyle
 	} else if r.ours {
 		more += editStyle
 	}
-	return fmt.Sprintf(referStyle, more)
+	return fmt.Sprintf(referStyle, more+r.extra)
 }
 
 // known is what the listener has already heard, for the web search.
@@ -328,24 +407,49 @@ func (r recall) live() bool {
 	return r.shown.live
 }
 
-// consult asks Gemini with everything it may need to understand the question.
-func (p *panel) consult(ctx context.Context, x *exchange, text, style string) (string, error) {
+// working describes the guide and the timers, and what Gemini may do with them.
+func (p *panel) working(onBoard bool) (s string) {
+	if p.canPlan() {
+		s = planStyle
+	}
+	if g := p.chat.guide(); g != nil {
+		s += g.style(p.chat.otherGuides(), onBoard)
+	}
+	s += p.timers.describe() + timerStyle + p.bar.stock().style()
+	if onBoard {
+		s += " To show timers on the board, reply only with TIMER: SHOW and its name. To show a list of drinks on it, reply only with SHOW: ALCOHOL, SHOW: MIXERS or SHOW: SHOPPING LIST."
+	}
+	return s
+}
+
+// recollect looks up, once, everything the question could refer to.
+func (p *panel) recollect(ctx context.Context, x *exchange) {
 	if x.recall == nil {
 		r := p.recall(ctx)
+		r.extra = p.working(x.toBoard)
 		x.recall = &r
 	}
+}
+
+// consult asks Gemini with everything it may need to understand the question.
+func (p *panel) consult(ctx context.Context, x *exchange, text, style string) (string, error) {
+	p.recollect(ctx, x)
 	return consult(ctx, p.respond, x.recall.messages(), text, style+x.recall.style(strings.HasPrefix(style, putStyle)))
 }
 
 /* ---------- Words about the conversation ---------- */
 
 var (
-	forgetWords = set("never mind", "nevermind", "forget it", "forget that", "forget about it", "new topic", "new conversation", "start over", "new subject",
-		"change the subject", "something else", "talk about something else", "never mind that", "clear the conversation")
-	moreWords = []string{" tell me more ", " more about ", " more on ", " more detail ", " more details ", " more information ", " more info ", " go deeper ", " elaborate ", " expand on "}
+	// The first list drops the last question. Only the second ends it all, so
+	// "never mind" can't lose a recipe halfway.
+	dropWords = set("never mind", "nevermind", "forget it", "forget that", "forget about it", "new topic", "new subject", "change the subject",
+		"something else", "talk about something else", "never mind that")
+	forgetWords = set("new conversation", "start a new conversation", "clear the conversation", "forget everything", "start fresh")
+	moreWords   = []string{" tell me more ", " more about ", " more on ", " more detail ", " more details ", " more information ", " more info ", " go deeper ", " elaborate ", " expand on "}
 )
 
 func wantsToForget(text string) bool { return forgetWords[commandWords(text).keys()] }
+func wantsToDrop(text string) bool   { return dropWords[commandWords(text).keys()] }
 
 // claims spots Gemini saying it did something. Only Core does things, so that
 // is never true.
@@ -361,7 +465,7 @@ func claims(question, reply string) bool {
 
 var claimWords = func() (out [][]string) {
 	for _, who := range []string{"ive", "i have", "i", "ive just", "ive now", "i will", "ill", "i have now"} {
-		for _, did := range []string{"updated", "changed", "added", "removed", "set", "turned", "put", "moved", "extended", "scheduled", "saved", "switched", "dimmed", "kept", "keep", "update", "change", "add"} {
+		for _, did := range []string{"updated", "changed", "added", "removed", "set", "turned", "put", "moved", "extended", "scheduled", "saved", "switched", "dimmed", "noted", "marked", "crossed", "remembered", "remember", "kept", "keep", "update", "change", "add"} {
 			out = append(out, strings.Fields(who+" "+did))
 		}
 	}
@@ -379,6 +483,17 @@ func statement(text string) string {
 		t = strings.TrimSpace(t[:i+1])
 	}
 	return t
+}
+
+// withoutOffer drops a closing "Would you like me to…?". A question Venus needs
+// answered stays.
+func withoutOffer(text string) string {
+	kept := statement(text)
+	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), kept))
+	if kept == text || split(rest).opens(phrases("would you like", "do you want", "want me", "shall i", "should i", "can i help", "is there anything", "want to know", "do you need")) == 0 {
+		return text
+	}
+	return kept
 }
 
 /* ---------- Changing the board ---------- */
@@ -404,6 +519,10 @@ func (p *panel) changeMessage(ctx context.Context, x *exchange, reply string) (s
 		seconds = max(int(time.Until(until).Minutes()+.5), 1) * 60
 	}
 	about := x.recall.shown
+	made := x.recall.made
+	if edit && made {
+		return "I can't change that part of the board by hand. Tell me what to change in the recipe, or what to show.", true, nil
+	}
 	if edit {
 		var cut bool
 		if lines, cut = fitBoard(strings.ReplaceAll(text, " / ", "\n")); len(lines) == 0 {
@@ -422,6 +541,9 @@ func (p *panel) changeMessage(ctx context.Context, x *exchange, reply string) (s
 	}
 	if err := p.board.show(ctx, lines, seconds); err != nil {
 		return "", true, boardError{err}
+	}
+	if made {
+		p.board.setMade()
 	}
 	p.hub.log("good", "Changed the message on the board")
 	if about.lines != nil && (longer || about.live) {

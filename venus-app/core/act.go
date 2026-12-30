@@ -12,7 +12,7 @@ import (
 // Added to a request, never to the remembered conversation.
 const (
 	boardStyle = "\n\n(Write text for a split-flap board instead of speech. At most 3 short lines of 16 characters, about 40 characters in total. " +
-		"Only capital letters, digits and basic punctuation. Reply with the board text alone. If you can't answer, would need live information you don't have, " +
+		"Only capital letters, digits and basic punctuation. Use normal words. Only if it would not fit that way, use shorthand that is clear in context, such as 2 VOD, 1 LIME or BOIL 9M. Reply with the board text alone. If you can't answer, would need live information you don't have, " +
 		"or must ask something first, reply with SAY: and one spoken sentence instead.)"
 	putStyle = "\n\n(They want this on the board. If it is a message, name, greeting or reminder, copy its words. If it asks for information, give the information. " +
 		"If it points at something from the conversation or the board, such as “the second one”, write that thing instead.)"
@@ -55,11 +55,10 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 	}
 	must, more := canSearch && (asked || own && changes(text)), false
 	if canSearch && own && !must && mentions(text, moreWords) {
-		if x.recall == nil {
-			r := p.recall(ctx)
-			x.recall = &r
-		}
-		more = x.recall.live() // More about the news has to come from the news.
+		p.recollect(ctx, x)
+		// More about the news has to come from the news, but not more about a step.
+		g := p.chat.guide()
+		more = x.recall.live() && (g == nil || !g.mentioned(text))
 		must = more
 	}
 	reply, err := p.consult(ctx, x, text, style+p.lookups.style(asked || more))
@@ -80,17 +79,17 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 		}
 		need.question = text
 	}
-	if !ok && own && canSearch && !strings.Contains(reply, "DO:") && (lacking(text, reply) || x.recall.live() && mentions(reply, untold)) {
+	if !ok && own && canSearch && !orders(reply) && (lacking(text, reply) || x.recall.live() && mentions(reply, untold)) {
 		must = true
 	}
-	if must && !ok && err == nil && !strings.Contains(reply, "DO:") && x.recall.known() != "" {
+	if must && need.question == "" && err == nil && !orders(reply) && x.recall.known() != "" {
 		// The search needs "the second one" spelled out.
 		if q, err := p.consult(ctx, x, text, questionStyle); err == nil && !orders(q) {
 			need.question, ok = strings.TrimSpace(strings.TrimPrefix(q, "SEARCH:")), true
 		}
 	}
 	garbled := !ok && strings.Contains(reply, "SEARCH:")
-	if canSearch && garbled || must && need.question == "" && !strings.Contains(reply, "DO:") {
+	if canSearch && garbled || must && need.question == "" && !orders(reply) {
 		need.question, ok = text, true
 	}
 	if !ok {
@@ -162,19 +161,14 @@ func (p *panel) giveNews(ctx context.Context, x *exchange, topic, words string) 
 	return f.text, nil
 }
 
-// orders reports a reply that is meant for Core, not for the listener.
-func orders(reply string) bool {
-	return strings.Contains(reply, "DO:") || strings.Contains(reply, "EDIT:") || strings.Contains(reply, "KEEP:")
-}
-
-// settle changes the board if that is what the answer asks for, and never lets
+// settle does what the answer asks Core to do, and never lets
 // Gemini claim it did something itself.
 func (p *panel) settle(ctx context.Context, x *exchange, text, answer string) (string, error) {
-	if said, ok, err := p.changeMessage(ctx, x, answer); ok {
+	if said, ok, err := p.command(ctx, x, answer, nil); ok {
 		return said, err
 	}
 	if !claims(text, answer) {
-		return answer, nil
+		return withoutOffer(answer), nil
 	}
 	answer, err := p.consult(ctx, x, text, wordsStyle)
 	if err != nil {
@@ -208,7 +202,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 	}
 	w := commandWords(text)
 	var first error
-	if !aboutDoors(w) || isQuestion(w) {
+	if !mentions(text, []string{" timer ", " timers "}) && (!aboutDoors(w) || isQuestion(w)) {
 		// Without "could you please", which its sentences don't all allow.
 		var said string
 		if said, first = act(strings.TrimRight(w.raw(), "?!., ")); first == nil {
@@ -376,16 +370,23 @@ func count(n int, unit string) string {
 // carryOut decides where a reply goes and puts it there. The caller owns
 // p.chat.turn. x arrives with the question filled in.
 func (p *panel) carryOut(ctx context.Context, x *exchange) error {
-	if wantsToForget(x.Question) {
-		x.Answer, x.To, x.forget = "Okay.", "speak", true
+	if x.forget, x.drop = wantsToForget(x.Question), wantsToDrop(x.Question); x.forget || x.drop {
+		x.Answer, x.To = "Okay.", "speak"
+		return nil
+	}
+	if silenceWords[commandWords(x.Question).keys()] && p.timers.silence() > 0 {
+		p.hub.log("info", "Stopped a timer")
+		x.Answer, x.To = "Okay.", "speak"
 		return nil
 	}
 	r := decide(x.Question)
+	x.toBoard = r.board
 	if r.board || r.kind == routeClear || r.kind == routeTakeDown || r.kind == routeRead {
 		if p.board == nil {
 			return boardError{boardUnset}
 		}
 	}
+	chosen := r.seconds != 0
 	if r.seconds == 0 {
 		r.seconds = boardSeconds
 	}
@@ -414,6 +415,68 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 			x.To = "both"
 		}
 		return nil
+	}
+	// showLong is for steps and timers, which are needed for longer.
+	showLong := func(lines []string) error {
+		if !chosen {
+			r.seconds = guideSeconds
+		}
+		err := put(lines)
+		if err == nil {
+			p.board.setMade()
+		}
+		return err
+	}
+	// obey does what Gemini asked Core to do.
+	obey := func(answer string) (bool, error) {
+		show := showLong
+		if !r.board {
+			show = nil // Nothing goes up unless they asked.
+		}
+		said, ok, err := p.command(ctx, x, answer, show)
+		if ok && err == nil {
+			if x.Answer = said; x.To == "" {
+				say(said)
+			}
+		}
+		return ok, err
+	}
+	if turned, err := p.turnPage(ctx, x.Question, showLong, x); turned {
+		if err == nil {
+			x.To = "board" // Don't read the list out again.
+		}
+		return err
+	}
+	if g := p.chat.guide(); g != nil && r.kind == routeAnswer {
+		if n, ok := g.stepAsked(r.text); ok {
+			_, err := obey(fmt.Sprintf("STEP: %d", n))
+			return err
+		}
+	}
+	if what, ok := barAsked(r.text); ok && r.kind == routeAnswer {
+		_, err := obey("SHOW: " + what)
+		return err
+	}
+	if name, long, ok := timerAsked(r.text); ok && r.kind == routeAnswer {
+		t, said, err := p.startTimer(name, long)
+		if err != nil {
+			return err
+		}
+		x.Note = "Timer"
+		if r.board {
+			if err := p.showTimers(ctx, []timer{*t}, showLong); err != nil {
+				said += " It isn't on the board, though. " + explain(err)
+			}
+		}
+		x.Answer = said
+		if x.To == "" {
+			say(said)
+		}
+		return nil
+	}
+	if r.board && r.kind == routeAnswer && theTimer[commandWords(r.text).keys()] {
+		_, err := obey("TIMER: SHOW")
+		return err
 	}
 	ask := func(text, style string) (string, error) { return p.think(ctx, x, text, style, !r.put) }
 	// shorten fits an answer, asking Gemini only when it is too long.
@@ -515,8 +578,7 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 				return err
 			}
 			if !x.live {
-				if said, ok, err := p.changeMessage(ctx, x, answer); ok {
-					say(said)
+				if ok, err := obey(answer); ok {
 					return err
 				}
 			}
@@ -543,8 +605,7 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 		if _, text, ok := strings.Cut(answer, "EDIT:"); ok && r.put {
 			answer = strings.TrimSpace(strings.ReplaceAll(text, " / ", "\n")) // "Put X on the board" is a new message.
 		}
-		if said, ok, err := p.changeMessage(ctx, x, answer); ok {
-			say(said)
+		if ok, err := obey(answer); ok {
 			return err
 		}
 		if spoken, ok := strings.CutPrefix(answer, "SAY:"); ok {
@@ -554,7 +615,7 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 		}
 		x.Answer = answer
 		x.repeatable = true
-		lines, _ := fitBoard(answer)
+		lines, _ := fitBoard(strings.ReplaceAll(answer, " / ", "\n")) // Gemini marks new lines like that.
 		return put(lines)
 	}
 	return nil
@@ -633,6 +694,7 @@ func (p *panel) changeBoard(w http.ResponseWriter, r *http.Request, _ *session) 
 		}
 		return
 	}
+	p.save()
 	p.hub.log("good", "%s", did)
 	send(w, http.StatusOK, p.board.view(ctx))
 }

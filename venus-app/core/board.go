@@ -113,6 +113,7 @@ type board struct {
 	mu    sync.Mutex
 	lines []string
 	until time.Time // Zero while it stays up.
+	made  bool      // By a guide or a timer.
 }
 
 func newBoard(w wall) *board {
@@ -136,7 +137,21 @@ func (b *board) ours() ([]string, time.Time) {
 
 func (b *board) remember(lines []string, until time.Time) {
 	b.mu.Lock()
-	b.lines, b.until = lines, until
+	b.lines, b.until, b.made = lines, until, false
+	b.mu.Unlock()
+}
+
+// isMade says our message is a step, a list or a timer, which Core keeps and
+// nobody edits by hand.
+func (b *board) isMade() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.made
+}
+
+func (b *board) setMade() {
+	b.mu.Lock()
+	b.made = true
 	b.mu.Unlock()
 }
 

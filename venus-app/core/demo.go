@@ -18,7 +18,7 @@ func demoPanel() (*panel, func(), error) {
 		return nil, nil, err
 	}
 	cleanup := func() { os.RemoveAll(dir) }
-	c := panelConfig{demo: true, respond: demoAnswer, wall: &demoWall{}, home: newDemoHome()}
+	c := panelConfig{demo: true, dataDir: os.Getenv("VENUS_DATA_DIR"), respond: demoAnswer, wall: &demoWall{}, home: newDemoHome()}
 	if real := geminiFromEnv(); real != nil {
 		c.respond, c.realChat = real, true
 		c.lookups = liveFromEnv()

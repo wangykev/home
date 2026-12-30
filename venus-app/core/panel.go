@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,7 @@ const (
 )
 
 type panelConfig struct {
+	dataDir  string // For the home bar and what is going on. Empty keeps both in RAM.
 	password string
 	broken   bool // A password was requested but can't be used. Stay locked.
 	respond  responder
@@ -62,6 +64,8 @@ type exchange struct {
 	Sources  []source  `json:"sources,omitempty"`
 	Queries  []string  `json:"queries,omitempty"`
 
+	Details string `json:"details,omitempty"` // A recipe in full, to read on the page.
+
 	brief string            // The answer in a few words, for the board.
 	live  bool              // Holds text from outside, which must never run a command.
 	early func(text string) // Gets the start of an answer whose rest is slow, or nil.
@@ -71,6 +75,8 @@ type exchange struct {
 	said       string  // How to remember the answer, if not as written.
 	repeatable bool    // "Show me that" can mean this answer.
 	forget     bool    // Ends the conversation.
+	drop       bool    // Forgets the last question only.
+	toBoard    bool    // They asked for the board.
 }
 
 // session is one signed-in browser. They all share one conversation.
@@ -88,6 +94,10 @@ type panel struct {
 	panelConfig
 	hub     *hub
 	chat    *conversation
+	timers  *timers
+	bar     *bar
+	tick    time.Duration // How often a timer on the board is checked.
+	saved   stateFile
 	voice   *voiceFile
 	board   *board
 	home    *homeLink
@@ -100,7 +110,9 @@ type panel struct {
 }
 
 func newPanel(c panelConfig) *panel {
-	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), sessions: map[string]*session{}, failures: map[string]attempts{}}
+	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, bar: newBar(c.dataDir), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
+	p.timers.done = func(string) { p.hub.log("good", "A timer finished") }
+	p.timers.changed = p.save
 	p.digest = sha256.Sum256([]byte(c.password))
 	if c.voiceDir != "" {
 		p.voice = &voiceFile{dir: c.voiceDir}
@@ -108,6 +120,10 @@ func newPanel(c panelConfig) *panel {
 	p.board = newBoard(c.wall)
 	p.home = newHomeLink(c.home, p.hub)
 	p.hub.log("info", "Core started")
+	if c.dataDir != "" {
+		p.saved.file = filepath.Join(c.dataDir, "now.json")
+		p.restore()
+	}
 	return p
 }
 
@@ -151,8 +167,17 @@ func liveFromEnv() *live {
 	return l
 }
 
+// dataDir is where Core keeps what must survive a restart. systemd provides one.
+func dataDir() string {
+	dir := os.Getenv("VENUS_DATA_DIR")
+	if dir == "" {
+		dir = os.Getenv("STATE_DIRECTORY")
+	}
+	return dir
+}
+
 func panelFromEnv() *panel {
-	c := panelConfig{voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
+	c := panelConfig{dataDir: dataDir(), voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
 	if h := homeFromEnv(); h != nil {
 		c.wall, c.home = h, h
 	}
@@ -305,12 +330,13 @@ type status struct {
 	Home   string      `json:"home,omitempty"` // "ok", or what is wrong.
 	Now    time.Time   `json:"now"`
 	Talk   int         `json:"talk"` // Changes when the conversation does.
+	Timers []timer     `json:"timers"`
 }
 
 func (p *panel) status() status {
 	voice, events := p.hub.snapshot()
 	_, _, talk := p.chat.memory()
-	return status{voice, events, readHost(), p.home.state(), time.Now(), talk}
+	return status{voice, events, readHost(), p.home.state(), time.Now(), talk, p.timers.snapshot()}
 }
 
 func (p *panel) state(w http.ResponseWriter, r *http.Request) {
@@ -414,6 +440,8 @@ var noGemini = errors.New("Gemini isn't set up")
 func explain(err error) string {
 	var onBoard boardError
 	switch {
+	case errors.As(err, new(homeSays)):
+		return err.Error()
 	case errors.As(err, &onBoard) && errors.Is(err, context.DeadlineExceeded):
 		return "The board took too long to answer. Try again."
 	case errors.As(err, &onBoard):
@@ -518,11 +546,13 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 			p.hub.log("bad", "A typed question failed: %v", err)
 		}
 		p.chat.record(done, explain(err))
+		p.save()
 		finish(http.StatusBadGateway, map[string]string{"error": explain(err)})
 		return
 	}
 	done.Millis = time.Since(began).Milliseconds()
 	p.chat.record(done, "")
+	p.save()
 	remembered, ms, talk := p.chat.memory()
 	p.hub.log("good", "Typed question answered in %.1f s", float64(done.Millis)/1000)
 	finish(http.StatusOK, map[string]any{"exchange": done, "remembered": remembered, "memory_ms": ms, "talk": talk})
@@ -540,6 +570,7 @@ func (p *panel) clear(w http.ResponseWriter, r *http.Request, _ *session) {
 	}
 	defer func() { <-p.chat.turn }()
 	p.chat.clear()
+	p.save()
 	p.hub.log("info", "Conversation cleared")
 	send(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -630,6 +661,9 @@ func (p *panel) mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/logout", p.guard(p.logout))
 	mux.HandleFunc("POST /api/ask", p.guard(p.ask))
 	mux.HandleFunc("POST /api/clear", p.guard(p.clear))
+	mux.HandleFunc("GET /api/bar", p.guard(p.readBar))
+	mux.HandleFunc("POST /api/bar", p.guard(p.changeBar))
+	mux.HandleFunc("POST /api/timers", p.guard(p.stopTimer))
 	mux.HandleFunc("GET /api/board", p.guard(p.readBoard))
 	mux.HandleFunc("POST /api/board", p.guard(p.changeBoard))
 	mux.HandleFunc("GET /api/lights", p.guard(p.readLights))

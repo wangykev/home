@@ -191,7 +191,7 @@ func consult(ctx context.Context, respond responder, history []message, text, st
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if reply = oneLine(reply); reply == "" || len(reply) > 2800 {
+	if reply = oneLine(orderLine(reply)); reply == "" || len(reply) > 2800 {
 		return "", blocked
 	}
 	return reply, nil

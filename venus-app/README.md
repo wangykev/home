@@ -61,7 +61,11 @@ and `VENUS_SEARCH_KEY_FILE` for live ones.
 - The ring follows Voice connected to this Core. The M6 foreground trials run
   their own private Core, so they don't appear here.
 
-Conversations, activity and sign-ins are kept in RAM and end when Core restarts.
+Activity and sign-ins are kept in RAM and end when Core restarts. The conversation,
+recipes and timers are in `now.json` in `VENUS_DATA_DIR`, so an update while someone
+is cooking loses nothing. The
+“Clear conversation” button empties the conversation and recipes from the file too, but keeps what is
+behind a message on the board.
 
 | Variable | Purpose |
 | --- | --- |
@@ -71,6 +75,7 @@ Conversations, activity and sign-ins are kept in RAM and end when Core restarts.
 | `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
 | `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board and devices are off |
 | `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
+| `VENUS_DATA_DIR` | Folder where Core keeps the [home bar](#home-bar) and the conversation. Defaults to the one systemd provides |
 | `VENUS_WEB_PASSWORD_FILE` | File with the panel password, 8 characters or more |
 | `VENUS_WEB_ADDR` | Extra address for other devices, such as `0.0.0.0:8090`. Needs the password |
 
@@ -101,9 +106,9 @@ for anything you don't use, because Core won't start if a listed file is missing
 
 ### Follow-up questions
 
-Everyone shares one conversation. Venus remembers what it said and did until ten
-quiet minutes have passed, six questions at most. Whatever is on the board counts
-as something it said for as long as it's up, with the full answer behind it.
+Everyone shares one conversation. Venus remembers what it said and did, and when,
+until three quiet hours have passed, 60 questions at most. Whatever is on the board
+counts as something it said for as long as it's up, with the full answer behind it.
 
 | You say | Venus takes it as |
 | --- | --- |
@@ -113,18 +118,65 @@ as something it said for as long as it's up, with the full answer behind it.
 | “the second one” | The second item in the latest list |
 | A complete question | A new topic |
 | “Change it to 8”, “add milk”, “keep it up longer” | A change to its own message on the board |
-| “Never mind”, “new topic” | The end of the conversation. The board stays up |
+| “Never mind”, “new topic” | Drop the last question. Everything else stays |
+| “New conversation”, “forget everything” | The end of the conversation. The board and timers stay |
 
 If two meanings fit equally well, it asks. Core makes every change itself, so
 Venus can't say it changed something when it didn't. `memory.go` holds all of this.
 Voice sessions still keep their own short history until they use the same path.
 
-To check that Gemini still understands follow-ups, run this. It uses only the
-free key, with saved news, prices and searches, and takes about five minutes.
+To check that Gemini still understands follow-ups, a long cooking session and a party, run
+this. It uses only the free key, with saved news, prices and searches, and takes
+about ten minutes.
 
 ```sh
-(cd core && VENUS_FOLLOWUPS=1 VENUS_GEMINI_KEY_FILE=... go test -run FollowUps -v .)
+(cd core && VENUS_FOLLOWUPS=1 VENUS_GEMINI_KEY_FILE=... go test -run 'FollowUps|Cooking|Party' -v .)
 ```
+
+### Cooking and other long tasks
+
+“Help me make chicken curry” has Gemini write the whole recipe once. Core keeps it
+apart from the conversation and counts the steps itself, so other questions, a
+roommate or a long simmer can't lose your place. It works for anything with steps.
+The page shows the recipe in full.
+
+| You say | Venus |
+| --- | --- |
+| “What do I need?”, “what's next?”, “go back”, “where was I?” | Says it |
+| “Show me the ingredients”, “show me the next step” | Puts it on the board. “Next page” turns a long list |
+| “Use yogurt instead”, “make it for six” | Rewrites the recipe and keeps your place |
+| “Could I use yogurt?” | Only answers |
+| “Set a timer for 20 minutes”, “remind me to check the rice in 15 minutes” | Sets it. The page counts down and rings |
+| “How long is left?”, “add 5 minutes”, “cancel the rice timer”, “stop” | Does that |
+| “Show me the timer” | Counts down on the board, by the minute |
+
+The board uses normal words. If they don't fit, it uses shorthand, with proportions
+for drinks, such as `2 VOD, 1 LIME`. What Venus says has the exact amounts.
+
+Nothing goes on the board unless you ask. Recipes and timers survive a restart if
+Core has a data folder. A timer that ends meanwhile rings when Core is back. `guide.go` and `timer.go` hold all of this. A
+speaker should play an alert when `status.timers` has one that is `done`.
+
+### Home bar
+
+Venus keeps two lists: alcohol, which stays until it runs out, and mixers, which
+are for the night. Mixers empty after 6 in the morning, so a party past midnight
+keeps them. Both survive a restart. The Home tab shows and edits them too.
+
+| You say | Venus |
+| --- | --- |
+| “I have vodka, gin and triple sec”, “tonight I have lime juice and cola” | Adds them |
+| “We ran out of vodka”, “I finished the gin but bought rum” | Changes the lists |
+| “I want to make tropical cocktails for eight, what do I need?” | Picks drinks and lists only what you don't have |
+| “I got everything on the list” | Moves the list into your bar |
+| “What can I make?”, “how do I make a daiquiri?” | Uses what you have. A recipe works like [cooking](#cooking-and-other-long-tasks) |
+| “Show me the shopping list”, “show me my alcohol”, “show me the mixers” | Puts it on the board, a page at a time |
+
+Core changes the lists itself and says what really changed. They are in `bar.json`
+in `VENUS_DATA_DIR`. On the Pi, systemd provides that folder as
+`/var/lib/venus-core`, once `deploy/install.sh` has installed the new
+`venus-core.service`. Without a folder they end with Core. The lists go to Google
+with each question Gemini answers. `bar.go` holds all of this.
 
 ### Live answers
 
