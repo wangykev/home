@@ -48,7 +48,8 @@ network is needed, and saved settings go to a temporary copy.
 
 Open <http://127.0.0.1:18100/>. A question containing "fail" shows the error state,
 and a board message containing "offline" shows a board failure.
-Set `VENUS_GEMINI_KEY_FILE` too for real Gemini answers with the pretend home.
+Set `VENUS_GEMINI_KEY_FILE` too for real Gemini answers with the pretend home,
+and `VENUS_SEARCH_KEY_FILE` for live ones.
 
 - **Talk** sends typed questions to Gemini. Each browser has its own
   conversation. It remembers four exchanges for five minutes.
@@ -65,6 +66,8 @@ Conversations, activity and sign-ins are kept in RAM and end when Core restarts.
 | Variable | Purpose |
 | --- | --- |
 | `VENUS_GEMINI_KEY_FILE` | File with the Gemini key. Without it, Talk is off |
+| `VENUS_SEARCH_KEY_FILE` | File with a second, paid Gemini key for [live answers](#live-answers). Without it, only prices and standings are live |
+| `VENUS_PLACE` | Optional town, such as `Springfield, Ohio`, for local questions |
 | `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
 | `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board and devices are off |
 | `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
@@ -82,9 +85,11 @@ On the Pi, let systemd hand Core the secret files. Run
 ```ini
 [Service]
 LoadCredential=gemini:/etc/venus/gemini.secret
+LoadCredential=search:/etc/venus/search.secret
 LoadCredential=panel:/etc/venus/panel.secret
 LoadCredential=home:/etc/venus/home.secret
 Environment=VENUS_GEMINI_KEY_FILE=%d/gemini
+Environment=VENUS_SEARCH_KEY_FILE=%d/search
 Environment=VENUS_WEB_PASSWORD_FILE=%d/panel
 Environment=VENUS_HOME_URL=http://127.0.0.1:8123
 Environment=VENUS_HOME_TOKEN_FILE=%d/home
@@ -93,6 +98,38 @@ Environment=VENUS_WEB_ADDR=0.0.0.0:8090
 
 Create the files as root with mode 0600, then restart Core. Leave out the lines
 for anything you don't use, because Core won't start if a listed file is missing.
+
+### Live answers
+
+| You ask | Core uses | Takes about |
+| --- | --- | --- |
+| "What is Rivian at?", "How are the markets?" | The quote feed. No search | 1 s |
+| "Why did Rivian move today?" | The price at once, then a search for the reason | 1 s, then 4 s more |
+| "NBA standings", "How are the Warriors doing?" | The standings feed: NBA, WNBA, NFL, MLB, NHL. No search | 2 s |
+| "Tell me the news", "Did the Steelers win?" | A search | 5 s |
+| "I heard… Give me an analysis" | A search, with a longer answer | 7 s |
+| "Look up…", "Search for…", "Google…" | A search, always | 5 s |
+| Everything else | The everyday Gemini key alone | 1 s |
+
+The everyday key decides which of these a question needs. News and "who is the
+president" style questions always search, and so does anything asking for an
+analysis, because Gemini answered some of those from old memory. An answer that
+skipped its search is never used. Reasons come from what the sources say and can differ between tries.
+
+Google allows searches only in projects with billing. Use a separate project
+for `VENUS_SEARCH_KEY_FILE`, so the everyday key stays free and keeps working
+when the search credit runs out. Prepay and leave auto-reload off to limit the
+cost. Without a search key, prices and standings still work.
+
+Prices come from Yahoo Finance and standings from ESPN, because search results
+disagree about them. Both feeds need no key, but they are unofficial and could
+stop working. Core then searches instead, and those figures may be slightly off. Core never runs
+commands from text it found on the web.
+
+To get the early part of a slow answer, send `"stream": true` to `/api/ask`. The
+reply is then one JSON object per line: `{"early": "…"}` when there is one, then
+the usual reply. The full answer starts with the early text, so speak only the
+rest.
 
 ### Split-flap board
 

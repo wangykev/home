@@ -21,6 +21,7 @@ func demoPanel() (*panel, func(), error) {
 	c := panelConfig{demo: true, respond: demoAnswer, wall: &demoWall{}, home: newDemoHome()}
 	if real := geminiFromEnv(); real != nil {
 		c.respond, c.realChat = real, true
+		c.lookups = liveFromEnv()
 	}
 	p := newPanel(c)
 	p.home.refresh(context.Background())

@@ -43,7 +43,8 @@ type panelConfig struct {
 	broken   bool // A password was requested but can't be used. Stay locked.
 	respond  responder
 	demo     bool
-	realChat bool // Demo mode with a real Gemini key.
+	realChat bool  // Demo mode with a real Gemini key.
+	lookups  *live // Prices and web searches, or nil.
 	voiceDir string
 	wall     wall    // The split-flap board, or nil.
 	home     devices // Home Assistant, or nil.
@@ -58,6 +59,12 @@ type exchange struct {
 	To       string    `json:"to"`    // speak, board or both
 	Board    []string  `json:"board,omitempty"`
 	Note     string    `json:"note,omitempty"`
+	Sources  []source  `json:"sources,omitempty"`
+	Queries  []string  `json:"queries,omitempty"`
+
+	brief string            // The answer in a few words, for the board.
+	live  bool              // Holds text from outside, which must never run a command.
+	early func(text string) // Gets the start of an answer whose rest is slow, or nil.
 }
 
 // session is one browser. Conversations stay in RAM and are never shared
@@ -71,6 +78,7 @@ type session struct {
 	lastAnswer time.Time
 	remembered int
 	lastText   string // The last answer, for "show me that".
+	lastBrief  string
 	exchanges  []exchange
 }
 
@@ -121,16 +129,24 @@ func readSecret(variable string) (string, bool) {
 	return text, true
 }
 
+func keyFromEnv(variable string) string {
+	key, ok := readSecret(variable)
+	if ok && strings.ContainsAny(key, " \t") {
+		log.Printf("%s must name a file with only the key.", variable)
+		return ""
+	}
+	return key
+}
+
 func geminiFromEnv() responder {
-	key, ok := readSecret("VENUS_GEMINI_KEY_FILE")
-	if !ok || key == "" {
-		return nil
+	if key := keyFromEnv("VENUS_GEMINI_KEY_FILE"); key != "" {
+		return gemini(key)
 	}
-	if strings.ContainsAny(key, " \t") {
-		log.Print("The Gemini key file must contain only the key.")
-		return nil
-	}
-	return gemini(key)
+	return nil
+}
+
+func liveFromEnv() *live {
+	return newLive(keyFromEnv("VENUS_SEARCH_KEY_FILE"), strings.TrimSpace(os.Getenv("VENUS_PLACE")))
 }
 
 func panelFromEnv() *panel {
@@ -145,6 +161,7 @@ func panelFromEnv() *panel {
 	}
 	c.password, c.broken = password, !ok
 	c.respond = geminiFromEnv()
+	c.lookups = liveFromEnv()
 	p := newPanel(c)
 	if p.home != nil {
 		go p.home.watch()
@@ -311,6 +328,7 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	reply["remembered"] = s.current()
 	s.mu.Unlock()
 	reply["chat"] = p.respond != nil
+	reply["live"] = p.lookups != nil && p.lookups.key != ""
 	reply["board"] = p.board != nil
 	reply["home"] = p.home != nil
 	reply["signed_in"] = p.password != ""
@@ -408,6 +426,22 @@ func explain(err error) string {
 		return "Home Assistant took too long, so check whether it happened before trying again."
 	case errors.As(err, new(homeError)):
 		return err.Error()
+	case errors.As(err, new(searchError)):
+		switch {
+		case errors.Is(err, noCredit):
+			return "The search key is out of credit. Add some in Google AI Studio. Everything else still works."
+		case errors.Is(err, quota):
+			return "Google's search limit was reached. Try again later, or check the search key's billing."
+		case errors.Is(err, denied):
+			return "Google refused the search key. Check the key and its project's billing."
+		case errors.Is(err, noSearch):
+			return "Web search isn't set up yet."
+		case errors.Is(err, noPrice):
+			return "I couldn't find that price just now."
+		case errors.Is(err, slow), errors.Is(err, context.DeadlineExceeded):
+			return "Looking that up took too long. Try again."
+		}
+		return "I couldn't look that up just now. Try again."
 	case errors.Is(err, noGemini):
 		return "Gemini isn't set up yet."
 	case errors.Is(err, quota):
@@ -426,7 +460,8 @@ func explain(err error) string {
 
 func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 	var body struct {
-		Text string `json:"text"`
+		Text   string `json:"text"`
+		Stream bool   `json:"stream"` // Send the start of a slow answer first, on its own line.
 	}
 	if !receive(w, r, &body) {
 		return
@@ -457,6 +492,21 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 	s.mu.Unlock()
 	began := time.Now()
 	done := exchange{At: began, Question: text, Fresh: fresh}
+	started := false
+	if body.Stream {
+		done.early = func(text string) {
+			send(w, http.StatusOK, map[string]string{"early": text})
+			http.NewResponseController(w).Flush()
+			started = true
+		}
+	}
+	finish := func(status int, body any) {
+		if started {
+			json.NewEncoder(w).Encode(body) // The status has been sent.
+			return
+		}
+		send(w, status, body)
+	}
 	err := p.carryOut(ctx, s, &done)
 	if r.Context().Err() != nil {
 		return // Stopped by the person asking.
@@ -465,7 +515,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 		if !errors.As(err, new(boardError)) && !errors.As(err, new(homeError)) {
 			p.hub.log("bad", "A typed question failed: %v", err)
 		}
-		fail(w, http.StatusBadGateway, explain(err))
+		finish(http.StatusBadGateway, map[string]string{"error": explain(err)})
 		return
 	}
 	done.Millis = time.Since(began).Milliseconds()
@@ -478,7 +528,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 	remembered := s.remembered
 	s.mu.Unlock()
 	p.hub.log("good", "Typed question answered in %.1f s", float64(done.Millis)/1000)
-	send(w, http.StatusOK, map[string]any{"exchange": done, "remembered": remembered})
+	finish(http.StatusOK, map[string]any{"exchange": done, "remembered": remembered})
 }
 
 func (p *panel) clear(w http.ResponseWriter, r *http.Request, s *session) {
@@ -492,7 +542,7 @@ func (p *panel) clear(w http.ResponseWriter, r *http.Request, s *session) {
 	defer s.busy.Store(false)
 	s.talk.history = nil
 	s.mu.Lock()
-	s.exchanges, s.remembered, s.lastText = nil, 0, ""
+	s.exchanges, s.remembered, s.lastText, s.lastBrief = nil, 0, "", ""
 	s.mu.Unlock()
 	send(w, http.StatusOK, map[string]bool{"ok": true})
 }

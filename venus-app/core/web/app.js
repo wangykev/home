@@ -21,6 +21,7 @@ const STATES = {
 const STOCK = { idle: '#000000', listening: '#2684FF', capturing: '#0066FF', thinking: '#A855F7',
   speaking: '#22C55E', follow_up: '#38BDF8', muted: '#FF3030', error: '#FF9500' };
 const TRIES = ['What is the capital of France?', 'How long should I boil pasta?', 'Tell me a joke'];
+const LIVE_TRY = ['What’s the news today?', 'How did the stock market do today, and why?'];
 const BOARD_TRY = 'Show me how long to boil pasta';
 
 let app = null;       // Last full state from Core.
@@ -34,7 +35,8 @@ let preview = null;   // A ring color being edited.
 
 /* ---------- requests ---------- */
 
-async function call(method, path, body, signal) {
+// early gets the start of an answer whose rest takes longer.
+async function call(method, path, body, signal, early) {
   let res;
   try {
     res = await fetch(path, { method, signal, headers: { 'Content-Type': 'application/json' },
@@ -43,9 +45,28 @@ async function call(method, path, body, signal) {
     if (err.name === 'AbortError') throw err;
     throw new Error('Can’t reach Core. Check that it’s running.');
   }
-  const data = await res.json().catch(() => ({}));
+  let data = {};
+  try {
+    if (early && res.ok) {
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let text = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += value;
+        for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
+          data = JSON.parse(text.slice(0, end));
+          if (data.early) early(data.early);
+        }
+      }
+      if (!data.exchange && !data.error) data = { error: 'Core stopped before the answer was finished. Try again.' };
+    } else data = await res.json();
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    if (early) data = { error: 'Lost the connection to Core. Try again.' };
+  }
   if (res.status === 401) { boot(); throw new Error('You were signed out. Sign in again.'); }
-  if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.');
+  if (!res.ok || data.error) throw new Error(data.error || 'Something went wrong. Try again.');
   return data;
 }
 
@@ -190,6 +211,7 @@ function renderStatus() {
 
   const h = status.host;
   const rows = [['Gemini', app.demo && !app.real_chat ? 'Made-up answers' : app.chat ? 'Set up' : 'Not set up'],
+    ['Live answers', app.demo && !app.real_chat ? 'Off in the demo' : app.live ? 'Set up' : 'Not set up'],
     ...(app.home ? [['Home Assistant', app.demo ? 'Pretend' : status.home === 'ok' ? 'Connected' : 'Problem', status.home !== 'ok']] : []),
     ['Board', app.demo ? 'Pretend' : app.board ? 'Set up' : 'Not set up'],
     ['Spoken requests', String(status.voice.turns)], ['Running for', span(h.uptime_s)]];
@@ -243,7 +265,7 @@ function emptyLog() {
       el('p', {}, 'Save your Gemini API key in a file on the computer running Core, set ',
         el('code', { textContent: 'VENUS_GEMINI_KEY_FILE' }), ' to its path, then restart Core.'));
   }
-  const tries = el('div', { className: 'tries' }, ...TRIES.slice(0, app.board ? 2 : 3).concat(app.board ? BOARD_TRY : []).map(t => {
+  const tries = el('div', { className: 'tries' }, ...(app.live ? LIVE_TRY : []).concat(TRIES).slice(0, app.board ? 2 : 3).concat(app.board ? BOARD_TRY : []).map(t => {
     const b = el('button', { type: 'button', textContent: t });
     b.addEventListener('click', () => ask(t));
     return b;
@@ -269,8 +291,12 @@ function turn(x, i) {
     meta.append(read);
   }
   const reply = [];
-  if (x.to !== 'board' || !x.board) reply.push(el('div', { className: 'a', textContent: x.answer }));
+  if (x.to !== 'board' || !x.board || x.queries) reply.push(el('div', { className: 'a', textContent: x.answer }));
   if (x.board) reply.push(flaps(center(x.board)));
+  const link = (text, href) => el('a', { textContent: text, href, target: '_blank', rel: 'noopener noreferrer' });
+  const row = (label, links) => links.length && reply.push(el('p', { className: 'from' }, el('span', { textContent: label }), ...links));
+  row('Sources', (x.sources || []).filter(s => s.url.startsWith('https://')).map(s => link(s.title, s.url)));
+  row('Google', (x.queries || []).map(q => link(q, 'https://www.google.com/search?q=' + encodeURIComponent(q))));
   nodes.push(el('article', { className: 'turn' }, el('div', { className: 'q', textContent: x.question }), ...reply, meta));
   return nodes;
 }
@@ -319,17 +345,26 @@ async function ask(text) {
     b.addEventListener('click', () => { if (!asking) { pending.remove(); ask(text); } });
     answer.className = 'a error';
     answer.textContent = message;
+    pending.querySelector('.from')?.remove();
     pending.append(el('div', { className: 'meta' }, b));
   };
+  let told = '';
   try {
-    const res = await call('POST', '/api/ask', { text }, asking.signal);
+    const res = await call('POST', '/api/ask', { text, stream: true }, asking.signal, start => {
+      told = start;
+      answer.className = 'a';
+      answer.textContent = start;
+      pending.append(el('p', { className: 'from', textContent: 'Finding out more…' }));
+      toBottom();
+      if ($('speak').checked) say(start);
+    });
     app.exchanges.push(res.exchange);
     app.remembered = res.remembered;
     memoryEnds = Date.now() + 300000;
     pending.replaceWith(...turn(res.exchange, app.exchanges.length - 1));
     answered = Date.now() + 2500;
     setTimeout(renderStatus, 2600);
-    if ($('speak').checked && res.exchange.to !== 'board') say(res.exchange.answer);
+    if ($('speak').checked && res.exchange.to !== 'board') say(told ? res.exchange.answer.slice(told.length) : res.exchange.answer, !!told);
   } catch (err) {
     if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else again(err.message);
   } finally {
@@ -382,10 +417,10 @@ function localVoice() {
   return all.find(v => v.default) || all[0];
 }
 const hush = () => window.speechSynthesis?.cancel();
-function say(text) {
+function say(text, more) { // more carries on after what is being said.
   const voice = localVoice();
   if (!voice) return;
-  hush();
+  if (!more) hush();
   const u = new SpeechSynthesisUtterance(text);
   u.voice = voice; u.lang = voice.lang;
   speechSynthesis.speak(u);

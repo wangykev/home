@@ -47,65 +47,83 @@ func gemini(key string) responder {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return func(ctx context.Context, turns []message) (string, error) {
-		body, err := json.Marshal(map[string]any{
-			"systemInstruction": line("", instructions),
-			"contents":          turns,
-			"generationConfig":  map[string]any{"maxOutputTokens": 512},
-		})
-		if err != nil {
-			return "", unavailable
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, geminiURL, bytes.NewReader(body))
-		if err != nil {
-			return "", unavailable
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-goog-api-key", key)
-		res, err := client.Do(req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			var networkErr net.Error
-			if errors.As(err, &networkErr) && networkErr.Timeout() {
-				return "", slow
-			}
-			return "", unreachable
-		}
-		defer res.Body.Close()
-		switch res.StatusCode {
-		case http.StatusTooManyRequests:
-			return "", fmt.Errorf("%w (HTTP %d)", quota, res.StatusCode)
-		case 400, 401, 403:
-			return "", fmt.Errorf("%w (HTTP %d)", denied, res.StatusCode)
-		case http.StatusOK:
-		default:
-			return "", fmt.Errorf("%w (HTTP %d)", unavailable, res.StatusCode)
-		}
 		var result struct {
 			Candidates []struct {
 				Content      message
 				FinishReason string
 			}
 		}
-		if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&result); err != nil {
-			var networkErr net.Error
-			if errors.As(err, &networkErr) && networkErr.Timeout() {
-				return "", slow
-			}
-			return "", badResponse
+		err := geminiPost(ctx, client, geminiURL, key, map[string]any{
+			"systemInstruction": line("", instructions),
+			"contents":          turns,
+			"generationConfig":  map[string]any{"maxOutputTokens": 512},
+		}, &result)
+		if err != nil {
+			return "", err
 		}
 		if len(result.Candidates) == 0 || result.Candidates[0].FinishReason != "STOP" {
 			return "", blocked
 		}
-		var answer strings.Builder
-		for _, piece := range result.Candidates[0].Content.Parts {
-			if !piece.Thought {
-				answer.WriteString(piece.Text)
-			}
-		}
-		return answer.String(), nil
+		return result.Candidates[0].Content.text(), nil
 	}
+}
+
+// text joins the reply without the model's private thinking.
+func (m message) text() string {
+	var out strings.Builder
+	for _, piece := range m.Parts {
+		if !piece.Thought {
+			out.WriteString(piece.Text)
+		}
+	}
+	return out.String()
+}
+
+func geminiPost(ctx context.Context, client *http.Client, address, key string, data, into any) error {
+	body, err := json.Marshal(data)
+	if err != nil {
+		return unavailable
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+	if err != nil {
+		return unavailable
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", key)
+	res, err := client.Do(req)
+	timedOut := func(err error) bool {
+		var networkErr net.Error
+		return errors.As(err, &networkErr) && networkErr.Timeout()
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if timedOut(err) {
+			return slow
+		}
+		return unreachable
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusPaymentRequired:
+		return fmt.Errorf("%w (HTTP %d)", noCredit, res.StatusCode)
+	case http.StatusTooManyRequests:
+		return fmt.Errorf("%w (HTTP %d)", quota, res.StatusCode)
+	case 400, 401, 403:
+		return fmt.Errorf("%w (HTTP %d)", denied, res.StatusCode)
+	case http.StatusOK:
+	default:
+		return fmt.Errorf("%w (HTTP %d)", unavailable, res.StatusCode)
+	}
+	// Search results can bring a lot of extra data.
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(into); err != nil {
+		if timedOut(err) {
+			return slow
+		}
+		return badResponse
+	}
+	return nil
 }
 
 // note adds an exchange that Gemini didn't take part in, so a follow-up such as
@@ -167,17 +185,22 @@ func (d *dialogue) askAs(ctx context.Context, text string, follow bool, style st
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	// Keep terminal output single-line, including when a model returns escape codes.
-	reply = strings.Map(func(r rune) rune {
-		if r < 32 || (r >= 127 && r <= 159) {
-			return ' '
-		}
-		return r
-	}, reply)
-	reply = strings.Join(strings.Fields(reply), " ")
+	reply = oneLine(reply)
 	if reply == "" || len(reply) > 2800 {
 		return "", blocked
 	}
 	d.keep(append(turns, line("model", reply)))
 	return reply, nil
+}
+
+// oneLine keeps terminal output on one line, including when a model returns
+// escape codes.
+func oneLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 32 || (r >= 127 && r <= 159) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
 }
