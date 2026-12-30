@@ -13,7 +13,8 @@ import (
 	"time"
 )
 
-// homeAssistant calls only the four commands in homeassistant/packages/venus.yaml.
+// homeAssistant calls the four board commands in homeassistant/packages/venus.yaml,
+// passes sentences to the built-in assistant and switches lights (devices.go).
 // The access key could do more, so nothing here takes a command name from
 // outside Core.
 type homeAssistant struct {
@@ -29,7 +30,7 @@ func newHomeAssistant(base, token string) *homeAssistant {
 	}}
 }
 
-func homeFromEnv() wall {
+func homeFromEnv() *homeAssistant {
 	base := os.Getenv("VENUS_HOME_URL")
 	token, ok := readSecret("VENUS_HOME_TOKEN_FILE")
 	if base == "" || token == "" {

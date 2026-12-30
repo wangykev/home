@@ -43,8 +43,10 @@ type panelConfig struct {
 	broken   bool // A password was requested but can't be used. Stay locked.
 	respond  responder
 	demo     bool
+	realChat bool // Demo mode with a real Gemini key.
 	voiceDir string
-	wall     wall // The split-flap board, or nil.
+	wall     wall    // The split-flap board, or nil.
+	home     devices // Home Assistant, or nil.
 }
 
 type exchange struct {
@@ -82,6 +84,7 @@ type panel struct {
 	hub     *hub
 	voice   *voiceFile
 	board   *board
+	home    *homeLink
 	digest  [32]byte
 	streams atomic.Int32
 
@@ -97,6 +100,7 @@ func newPanel(c panelConfig) *panel {
 		p.voice = &voiceFile{dir: c.voiceDir}
 	}
 	p.board = newBoard(c.wall)
+	p.home = newHomeLink(c.home, p.hub)
 	p.hub.log("info", "Core started")
 	return p
 }
@@ -117,22 +121,35 @@ func readSecret(variable string) (string, bool) {
 	return text, true
 }
 
+func geminiFromEnv() responder {
+	key, ok := readSecret("VENUS_GEMINI_KEY_FILE")
+	if !ok || key == "" {
+		return nil
+	}
+	if strings.ContainsAny(key, " \t") {
+		log.Print("The Gemini key file must contain only the key.")
+		return nil
+	}
+	return gemini(key)
+}
+
 func panelFromEnv() *panel {
-	c := panelConfig{voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR"), wall: homeFromEnv()}
+	c := panelConfig{voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
+	if h := homeFromEnv(); h != nil {
+		c.wall, c.home = h, h
+	}
 	password, ok := readSecret("VENUS_WEB_PASSWORD_FILE")
 	if ok && password != "" && len(password) < minPassword {
 		log.Printf("The panel password needs at least %d characters.", minPassword)
 		ok = false
 	}
 	c.password, c.broken = password, !ok
-	if key, ok := readSecret("VENUS_GEMINI_KEY_FILE"); ok && key != "" {
-		if strings.ContainsAny(key, " \t") {
-			log.Print("The Gemini key file must contain only the key.")
-		} else {
-			c.respond = gemini(key)
-		}
+	c.respond = geminiFromEnv()
+	p := newPanel(c)
+	if p.home != nil {
+		go p.home.watch()
 	}
-	return newPanel(c)
+	return p
 }
 
 func localRequest(r *http.Request) bool {
@@ -266,16 +283,17 @@ type status struct {
 	Voice  voiceStatus `json:"voice"`
 	Events []activity  `json:"events"`
 	Host   hostStats   `json:"host"`
+	Home   string      `json:"home,omitempty"` // "ok", or what is wrong.
 	Now    time.Time   `json:"now"`
 }
 
 func (p *panel) status() status {
 	voice, events := p.hub.snapshot()
-	return status{voice, events, readHost(), time.Now()}
+	return status{voice, events, readHost(), p.home.state(), time.Now()}
 }
 
 func (p *panel) state(w http.ResponseWriter, r *http.Request) {
-	reply := map[string]any{"version": version, "demo": p.demo, "lock": p.lock(r)}
+	reply := map[string]any{"version": version, "demo": p.demo, "real_chat": p.realChat, "lock": p.lock(r)}
 	if reply["lock"] != "" {
 		send(w, http.StatusOK, reply)
 		return
@@ -294,6 +312,7 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	reply["chat"] = p.respond != nil
 	reply["board"] = p.board != nil
+	reply["home"] = p.home != nil
 	reply["signed_in"] = p.password != ""
 	reply["status"] = p.status()
 	if p.voice != nil {
@@ -385,6 +404,10 @@ func explain(err error) string {
 		return "The board took too long to answer. Try again."
 	case errors.As(err, &onBoard):
 		return onBoard.Error()
+	case errors.As(err, new(homeError)) && errors.Is(err, context.DeadlineExceeded):
+		return "Home Assistant took too long, so check whether it happened before trying again."
+	case errors.As(err, new(homeError)):
+		return err.Error()
 	case errors.Is(err, noGemini):
 		return "Gemini isn't set up yet."
 	case errors.Is(err, quota):
@@ -410,7 +433,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 	}
 	text := strings.TrimSpace(body.Text)
 	switch {
-	case p.respond == nil && p.board == nil:
+	case p.respond == nil && p.board == nil && p.home == nil:
 		fail(w, http.StatusConflict, explain(noGemini))
 		return
 	case text == "":
@@ -439,7 +462,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
 		return // Stopped by the person asking.
 	}
 	if err != nil {
-		if !errors.As(err, new(boardError)) {
+		if !errors.As(err, new(boardError)) && !errors.As(err, new(homeError)) {
 			p.hub.log("bad", "A typed question failed: %v", err)
 		}
 		fail(w, http.StatusBadGateway, explain(err))
@@ -562,6 +585,8 @@ func (p *panel) mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/clear", p.guard(p.clear))
 	mux.HandleFunc("GET /api/board", p.guard(p.readBoard))
 	mux.HandleFunc("POST /api/board", p.guard(p.changeBoard))
+	mux.HandleFunc("GET /api/lights", p.guard(p.readLights))
+	mux.HandleFunc("POST /api/lights", p.guard(p.changeLight))
 	mux.HandleFunc("PUT /api/settings", p.guard(p.saveSettings))
 }
 

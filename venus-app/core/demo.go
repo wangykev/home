@@ -11,13 +11,19 @@ import (
 
 // Demo mode runs the whole panel with invented answers and a pretend
 // microphone. It needs no key, Pi or network and changes no real settings.
+// With VENUS_GEMINI_KEY_FILE set, the answers are real and the home still isn't.
 func demoPanel() (*panel, func(), error) {
 	dir, err := os.MkdirTemp("", "venus-demo-")
 	if err != nil {
 		return nil, nil, err
 	}
 	cleanup := func() { os.RemoveAll(dir) }
-	p := newPanel(panelConfig{demo: true, respond: demoAnswer, wall: &demoWall{}})
+	c := panelConfig{demo: true, respond: demoAnswer, wall: &demoWall{}, home: newDemoHome()}
+	if real := geminiFromEnv(); real != nil {
+		c.respond, c.realChat = real, true
+	}
+	p := newPanel(c)
+	p.home.refresh(context.Background())
 	// Use a private copy, so saving in the demo can't touch voice.local.yaml.
 	if b, err := os.ReadFile(filepath.Join("..", "voice", "voice.example.yaml")); err == nil {
 		if err := os.WriteFile(filepath.Join(dir, "voice.example.yaml"), b, 0o600); err != nil {
@@ -55,6 +61,14 @@ func demoAnswer(ctx context.Context, turns []message) (string, error) {
 	}
 	q := strings.ToLower(turns[len(turns)-1].Parts[0].Text)
 	q, style, onBoard := strings.Cut(q, "\n\n(")
+	switch {
+	case strings.Contains(style, "do: per command") && strings.Contains(q, "dark"):
+		return "DO: turn on the living room light", nil // A hint, not a command.
+	case strings.Contains(style, "do: per command") && strings.Contains(q, "turn it off"):
+		return "DO: turn off the living room light", nil
+	case strings.Contains(style, "do: per command"):
+		onBoard = false
+	}
 	switch {
 	case strings.HasPrefix(q, strings.ToLower(shortenStyle)):
 		return "MADE-UP DEMO ANSWER", nil
@@ -148,4 +162,84 @@ func (d *demoWall) now(context.Context) (boardNow, error) {
 	}
 	n.Online = true
 	return n, nil
+}
+
+// demoHome has three lights, one of them unplugged.
+type demoHome struct {
+	mu   sync.Mutex
+	list []light
+}
+
+func newDemoHome() *demoHome {
+	return &demoHome{list: []light{
+		{ID: "light.bedroom", Name: "Bedroom light", Ready: true, Dims: true},
+		{ID: "light.living_room", Name: "Living room light", On: true, Ready: true, Dims: true, Brightness: 60},
+		{ID: "light.shelf", Name: "Shelf light", Dims: true},
+	}}
+}
+
+func (d *demoHome) check(context.Context) error { return nil }
+
+func (d *demoHome) lights(context.Context) ([]light, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]light(nil), d.list...), nil
+}
+
+func (d *demoHome) setLight(_ context.Context, id string, on bool, brightness int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := range d.list {
+		l := &d.list[i]
+		if l.ID != id {
+			continue
+		}
+		if !l.Ready {
+			return notResponding{homeSays{l.Name + " isn't responding. Check that it has power and Wi-Fi."}}
+		}
+		if l.On = on; !on {
+			l.Brightness = 0
+		} else if brightness > 0 {
+			l.Brightness = brightness
+		} else if l.Brightness == 0 {
+			l.Brightness = 100
+		}
+		return nil
+	}
+	return homeSays{"I don't know that light."}
+}
+
+// command understands a few plain sentences, like Home Assistant does.
+func (d *demoHome) command(ctx context.Context, sentence string) (string, error) {
+	k := " " + split(sentence).keys() + " "
+	on, off, level := strings.Contains(k, " on "), strings.Contains(k, " off "), 0
+	if n := percentIn(sentence); n >= 0 {
+		level = n
+		on, off = level > 0, level == 0
+	}
+	if on == off || isQuestion(split(sentence)) {
+		return "", homeNoMatch
+	}
+	list, _ := d.lights(ctx)
+	every := strings.Contains(k, " all ") || strings.Contains(k, " the lights ") || strings.Contains(k, " every ")
+	var done []string
+	for _, l := range list {
+		room := strings.TrimSuffix(strings.ToLower(l.Name), " light")
+		if named := strings.Contains(k, " "+room+" "); !named && (!every || !l.Ready) {
+			continue
+		}
+		if err := d.setLight(ctx, l.ID, on, level); err != nil {
+			return "", err
+		}
+		done = append(done, l.Name)
+	}
+	switch {
+	case len(done) == 0:
+		return "", homeNoMatch
+	case level > 0:
+		return brightnessSet(done, level), nil
+	case on:
+		return "Turned on " + listed(done), nil
+	}
+	return "Turned off " + listed(done), nil
 }

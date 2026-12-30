@@ -75,6 +75,7 @@ async function boot() {
   $('composer').hidden = $('composer').nextElementSibling.hidden = !canAsk();
   $('board-on').hidden = !app.board;
   $('board-off').hidden = !!app.board;
+  $('lights-on').hidden = !app.home;
   if (!asking) renderLog();
   if (!draft || first) { draft = null; renderSettings(); }
   apply(app.status);
@@ -83,7 +84,7 @@ async function boot() {
 }
 
 // Board commands work without Gemini.
-const canAsk = () => app.chat || app.board;
+const canAsk = () => app.chat || app.board || app.home;
 
 function gate(which) {
   $('app').hidden = true;
@@ -188,7 +189,8 @@ function renderStatus() {
   $('state-note').textContent = preview ? `Shown while: ${title.toLowerCase()}` : state === 'offline' && !app.chat ? 'Nothing is connected to Core.' : note;
 
   const h = status.host;
-  const rows = [['Gemini', app.demo ? 'Made-up answers' : app.chat ? 'Set up' : 'Not set up'],
+  const rows = [['Gemini', app.demo && !app.real_chat ? 'Made-up answers' : app.chat ? 'Set up' : 'Not set up'],
+    ...(app.home ? [['Home Assistant', app.demo ? 'Pretend' : status.home === 'ok' ? 'Connected' : 'Problem', status.home !== 'ok']] : []),
     ['Board', app.demo ? 'Pretend' : app.board ? 'Set up' : 'Not set up'],
     ['Spoken requests', String(status.voice.turns)], ['Running for', span(h.uptime_s)]];
   if (h.temp_c !== undefined) rows.push(['Pi temperature', `${Math.round(h.temp_c)} °C`, h.temp_c >= 80]);
@@ -247,7 +249,7 @@ function emptyLog() {
     return b;
   }));
   return el('div', { className: 'empty' }, el('h2', { textContent: 'Ask Venus something' }),
-    el('p', { textContent: app.demo ? 'Demo answers are made up and nothing is sent anywhere.'
+    el('p', { textContent: app.demo && !app.real_chat ? 'Demo answers are made up and nothing is sent anywhere.'
       : 'What you type goes to Google’s Gemini. Keep private details out.' }), tries);
 }
 
@@ -507,6 +509,77 @@ $('board-on').addEventListener('click', e => {
   if (b) changeBoard({ do: b.dataset.do, text: b.dataset.text || '' });
 });
 
+/* ---------- lights ---------- */
+
+let lights = null;
+let lightBusy = '';     // The light being changed.
+let lightError = '';
+let lightHold = 0;      // Don't redraw a slider while it's being dragged.
+
+function renderLights() {
+  if (!app?.home || Date.now() < lightHold) return;
+  const problem = status?.home && status.home !== 'ok' ? status.home : '';
+  const text = lightError || problem || (!lights ? 'Checking the lights…' : lights.length ? '' : 'Home Assistant has no lights yet. They appear here once you add them there.');
+  if ($('lights-note').textContent !== text) $('lights-note').textContent = text;
+  $('lights-note').className = lightError || problem ? 'error' : 'note';
+  const focus = document.activeElement?.dataset?.focus;
+  $('lights').replaceChildren(...(lights || []).map(l => {
+    const b = el('button', { type: 'button', role: 'switch', disabled: !l.ready, className: 'toggle' }, el('span'));
+    b.dataset.focus = 'toggle-' + l.id;
+    b.setAttribute('aria-checked', l.on);
+    b.setAttribute('aria-label', l.name);
+    b.addEventListener('click', () => setLight(l, !l.on, 0));
+    const item = el('li', { className: l.ready ? '' : 'gone' }, el('span', { className: 'name', textContent: l.name }));
+    if (!l.ready) item.append(el('span', { className: 'note', textContent: 'Not responding' }));
+    else if (l.dims && l.on) {
+      const s = el('input', { type: 'range', min: 1, max: 100, value: l.brightness || 100 });
+      s.dataset.focus = 'dim-' + l.id;
+      s.setAttribute('aria-label', `${l.name} brightness`);
+      s.setAttribute('aria-valuetext', `${s.value}%`);
+      s.addEventListener('input', () => { lightHold = Date.now() + 3000; s.setAttribute('aria-valuetext', `${s.value}%`); });
+      s.addEventListener('change', () => { lightHold = 0; setLight(l, true, Number(s.value)); });
+      item.append(s);
+    } else item.append(el('span', { className: 'note', textContent: l.on ? 'On' : 'Off' }));
+    item.append(b);
+    return item;
+  }));
+  if (focus) $('lights').querySelector(`[data-focus="${focus}"]`)?.focus();
+}
+
+let lightAsk = 0;
+async function pollLights() {
+  if (!app?.home || app.lock || $('home').hidden || document.hidden || lightBusy) return;
+  const mine = ++lightAsk;
+  let next = null, problem = '';
+  try { next = (await call('GET', '/api/lights')).lights; } catch (err) { problem = err.message; }
+  if (mine !== lightAsk || lightBusy) return;
+  if (next) lights = next;
+  lightError = problem;
+  renderLights();
+}
+setInterval(pollLights, 5000);
+document.addEventListener('visibilitychange', pollLights);
+
+async function setLight(l, on, brightness) {
+  if (lightBusy) return;
+  lightBusy = l.id;
+  lightAsk++;
+  lightError = '';
+  Object.assign(l, { on, brightness: brightness || l.brightness }); // Show it at once. The reply corrects it.
+  renderLights();
+  let problem = '';
+  try {
+    lights = (await call('POST', '/api/lights', { id: l.id, on, brightness })).lights;
+    const same = lights.find(o => o.id === l.id); // It may not have reported the change yet.
+    if (same) Object.assign(same, { on, brightness: brightness || same.brightness });
+  } catch (err) { problem = err.message; }
+  lightBusy = '';
+  if (problem) await pollLights();
+  lightError = problem;
+  renderLights();
+  if (!problem) setTimeout(pollLights, 1500); // Wi-Fi lights can report late.
+}
+
 /* ---------- settings ---------- */
 
 const sec = v => `${+(v / 1000).toFixed(2)} s`;
@@ -632,7 +705,7 @@ function showTab(name, remember = true) {
   }
   if (remember) history.replaceState(null, '', '#' + name);
   if (name === 'talk') { fit(); toBottom(); }
-  if (name === 'home') { renderBoard(); pollBoard(); }
+  if (name === 'home') { renderBoard(); pollBoard(); renderLights(); pollLights(); }
 }
 TABS.forEach((t, i) => {
   $('tab-' + t).addEventListener('click', () => showTab(t));

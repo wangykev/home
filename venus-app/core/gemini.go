@@ -108,6 +108,35 @@ func gemini(key string) responder {
 	}
 }
 
+// note adds an exchange that Gemini didn't take part in, so a follow-up such as
+// "now turn it off" makes sense.
+func (d *dialogue) note(text, reply string, follow bool) {
+	if !follow {
+		d.history = nil
+	}
+	d.keep(append(d.history, line("user", text), line("model", reply)))
+}
+
+// amend replaces the last reply with what was really said.
+func (d *dialogue) amend(reply string) {
+	if n := len(d.history); n > 0 {
+		d.history = append(append([]message(nil), d.history[:n-1]...), line("model", reply))
+	}
+}
+
+// undo forgets the last question and reply.
+func (d *dialogue) undo() {
+	d.history = d.history[:max(len(d.history)-2, 0)]
+}
+
+func (d *dialogue) keep(turns []message) {
+	const keep = 4 * 2
+	if len(turns) > keep {
+		turns = turns[len(turns)-keep:]
+	}
+	d.history = turns
+}
+
 type dialogue struct {
 	respond responder
 	history []message
@@ -149,11 +178,6 @@ func (d *dialogue) askAs(ctx context.Context, text string, follow bool, style st
 	if reply == "" || len(reply) > 2800 {
 		return "", blocked
 	}
-	turns = append(turns, line("model", reply))
-	const keep = 4 * 2
-	if len(turns) > keep {
-		turns = turns[len(turns)-keep:]
-	}
-	d.history = turns
+	d.keep(append(turns, line("model", reply)))
 	return reply, nil
 }

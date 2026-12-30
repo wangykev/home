@@ -25,6 +25,181 @@ type boardError struct{ error }
 
 func (e boardError) Unwrap() error { return e.error }
 
+// homeError marks a failure of Home Assistant or a device.
+type homeError struct{ error }
+
+func (e homeError) Unwrap() error { return e.error }
+
+// answerOrAct handles everything that isn't about the board. Home Assistant
+// goes first, because it is quick, offline and exact. Gemini gets what it
+// doesn't recognize, and may turn "it's dark in here" into a plain command.
+func (p *panel) answerOrAct(ctx context.Context, s *session, x *exchange, text string) (string, error) {
+	think := func(style string) (string, error) {
+		if p.respond == nil {
+			return "", noGemini
+		}
+		return s.talk.askAs(ctx, text, !x.Fresh, style)
+	}
+	if p.home == nil {
+		return think("")
+	}
+	act := func(sentence string) (string, error) {
+		said, err := p.home.run(ctx, sentence)
+		if err == nil {
+			x.Note = "Home Assistant"
+			p.hub.log("good", "Home Assistant answered a request")
+		}
+		return said, err
+	}
+	w := commandWords(text)
+	var first error
+	if !aboutDoors(w) || isQuestion(w) {
+		// Without "could you please", which its sentences don't all allow.
+		var said string
+		if said, first = act(strings.TrimRight(w.raw(), "?!., ")); first == nil {
+			s.talk.note(text, said, !x.Fresh)
+			return said, nil
+		}
+		// Gemini can't help with a dead device, and would only repeat the command.
+		if dead := (notResponding{}); ctx.Err() != nil || errors.As(first, &dead) {
+			return "", homeError{first}
+		}
+	}
+	if !isQuestion(w) && aboutDoors(w) && doorCommand(w) {
+		return "", homeError{doorsOff}
+	}
+	list, _ := p.home.lights(ctx) // Without them Gemini can still answer.
+	answer, err := think(styleWith(list))
+	if err != nil {
+		// Without Gemini, Home Assistant's own reason is the useful one.
+		switch {
+		case aboutDoors(w) && !isQuestion(w):
+			return "", homeError{doorsOff}
+		case first != nil && !errors.Is(first, homeNoMatch) && !isQuestion(w):
+			return "", homeError{first}
+		case errors.Is(err, noGemini):
+			return "", homeError{errors.New("I didn't recognize that as a device command, and Gemini isn't set up yet.")}
+		}
+		return "", err
+	}
+	// Words before a command are dropped. They describe it as already done.
+	if !strings.Contains(answer, "DO:") {
+		return answer, nil
+	}
+	commands := strings.Split(answer, "DO:")[1:]
+	for _, c := range commands {
+		if !plainCommand(strings.TrimSpace(c)) {
+			s.talk.undo()
+			words, err := s.talk.askAs(ctx, text, len(s.talk.history) > 0, wordsStyle)
+			if err != nil {
+				return "", err
+			}
+			if strings.Contains(words, "DO:") {
+				words = "I'm not sure what to change. Try naming the light."
+				s.talk.amend(words)
+			}
+			return words, nil
+		}
+	}
+	// Gemini has answered "it's too bright" by switching on a light that was off.
+	if strings.Contains(" "+w.keys()+" ", " too bright ") {
+		for _, c := range commands {
+			for _, l := range list {
+				if l.Ready && !l.On && strings.Contains(strings.ToLower(c), strings.ToLower(l.Name)) {
+					reply := l.Name + " is already off."
+					s.talk.amend(reply)
+					return reply, nil
+				}
+			}
+		}
+	}
+	var said []string
+	var failed error
+	for i, command := range commands {
+		command = strings.TrimSpace(command)
+		if command == "" {
+			continue
+		}
+		if i == maxCommands {
+			said = append(said, "I stopped after three.")
+			break
+		}
+		did, err := act(command)
+		if errors.Is(err, homeNoMatch) {
+			err = homeSays{"I couldn't find a device for “" + command + "”."}
+		}
+		if err != nil {
+			failed = err
+			did = explain(homeError{err})
+		}
+		if len(said) == 0 || said[len(said)-1] != did {
+			said = append(said, did)
+		}
+	}
+	for i := range said[:max(len(said)-1, 0)] {
+		if !strings.HasSuffix(said[i], ".") {
+			said[i] += "."
+		}
+	}
+	reply := strings.Join(said, " ")
+	if reply == "" {
+		reply = "I'm not sure which device you mean."
+	}
+	s.talk.amend(reply)
+	if failed != nil && len(said) == 1 {
+		return "", homeError{failed}
+	}
+	return reply, nil
+}
+
+func (p *panel) homeReady(w http.ResponseWriter) bool {
+	if p.home == nil {
+		fail(w, http.StatusConflict, "Home Assistant isn't connected to Venus yet.")
+	}
+	return p.home != nil
+}
+
+func (p *panel) sendLights(ctx context.Context, w http.ResponseWriter) {
+	list, err := p.home.lights(ctx)
+	if err != nil {
+		fail(w, http.StatusBadGateway, explain(homeError{err}))
+		return
+	}
+	send(w, http.StatusOK, map[string]any{"lights": list})
+}
+
+func (p *panel) readLights(w http.ResponseWriter, r *http.Request, _ *session) {
+	if p.homeReady(w) {
+		ctx, cancel := boardContext(w, r)
+		defer cancel()
+		p.sendLights(ctx, w)
+	}
+}
+
+func (p *panel) changeLight(w http.ResponseWriter, r *http.Request, _ *session) {
+	var body struct {
+		ID         string `json:"id"`
+		On         bool   `json:"on"`
+		Brightness int    `json:"brightness"` // 1 to 100, or 0 to leave it.
+	}
+	if !receive(w, r, &body) || !p.homeReady(w) {
+		return
+	}
+	if !lightID.MatchString(body.ID) || body.Brightness < 0 || body.Brightness > 100 {
+		fail(w, http.StatusBadRequest, "That request wasn't understood.")
+		return
+	}
+	ctx, cancel := boardContext(w, r)
+	defer cancel()
+	if err := p.home.setLight(ctx, body.ID, body.On, body.Brightness); err != nil {
+		p.hub.log("bad", "A light didn't change")
+		fail(w, http.StatusBadGateway, explain(homeError{err}))
+		return
+	}
+	p.hub.log("good", "Changed a light")
+	p.sendLights(ctx, w)
+}
+
 func lastingText(seconds int) string {
 	switch {
 	case seconds < 0:
@@ -150,7 +325,7 @@ func (p *panel) carryOut(ctx context.Context, s *session, x *exchange) error {
 		return put(shorten(last))
 	case routeAnswer:
 		if !r.board {
-			answer, err := ask(r.text, "")
+			answer, err := p.answerOrAct(ctx, s, x, r.text)
 			if err != nil {
 				return err
 			}

@@ -101,7 +101,11 @@ func main() {
 			os.Exit(0)
 		}()
 		p = demo
-		log.Print("Demo mode. Answers and voice activity are made up.")
+		if p.realChat {
+			log.Print("Demo mode with real Gemini. The board, lights and voice activity are made up.")
+		} else {
+			log.Print("Demo mode. Answers and voice activity are made up.")
+		}
 	} else {
 		p = panelFromEnv()
 	}

@@ -1,5 +1,7 @@
-# What Venus Core may do in Home Assistant. Core calls these commands and
-# nothing else (venus-app/core/home.go).
+# The split-flap board commands Venus Core calls in Home Assistant
+# (venus-app/core/home.go). It also controls lights and exposed devices, which
+# need nothing here. First remove Party mode from Settings -> Voice assistants
+# -> Expose, or Core refuses device commands (see venus-app/README.md).
 #
 # The split-flap Companion does the layout and drives the flaps. Venus sends it
 # messages through here, the same way welcome.yaml does.

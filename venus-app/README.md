@@ -48,11 +48,13 @@ network is needed, and saved settings go to a temporary copy.
 
 Open <http://127.0.0.1:18100/>. A question containing "fail" shows the error state,
 and a board message containing "offline" shows a board failure.
+Set `VENUS_GEMINI_KEY_FILE` too for real Gemini answers with the pretend home.
 
 - **Talk** sends typed questions to Gemini. Each browser has its own
   conversation. It remembers four exchanges for five minutes.
 - **Home** shows the split-flap board, sends it messages and starts its time and
-  weather apps. See [the board](#split-flap-board).
+  weather apps. It also switches and dims lights. See [the board](#split-flap-board)
+  and [devices](#lights-and-other-devices).
 - **Activity** lists what Core did since it started, without questions or answers.
 - **Settings** edits `voice.local.yaml`. Voice reads it the next time it starts.
 - The ring follows Voice connected to this Core. The M6 foreground trials run
@@ -64,7 +66,7 @@ Conversations, activity and sign-ins are kept in RAM and end when Core restarts.
 | --- | --- |
 | `VENUS_GEMINI_KEY_FILE` | File with the Gemini key. Without it, Talk is off |
 | `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
-| `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board is off |
+| `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board and devices are off |
 | `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
 | `VENUS_WEB_PASSWORD_FILE` | File with the panel password, 8 characters or more |
 | `VENUS_WEB_ADDR` | Extra address for other devices, such as `0.0.0.0:8090`. Needs the password |
@@ -104,8 +106,9 @@ only program that writes to the flaps.
    as it and create a long-lived access token under Profile, Security. Put it in
    `/etc/venus/home.secret`.
 
-That key can control more than the board. Core only ever calls the four
-`venus_board_*` commands, but anyone who copies the key isn't limited to them.
+That key can control more than Venus uses. Core only calls the four
+`venus_board_*` commands, the light switches and the sentence matcher below, but
+anyone who copies the key isn't limited to them.
 
 **Fixed words decide where a reply goes**, not Gemini. Gemini only writes the text.
 
@@ -131,6 +134,31 @@ with an example in `TestRoutes`.
 
 Only typed questions use these rules so far. Voice doesn't send questions to
 this Core yet, and spoken replies need text to speech.
+
+### Lights and other devices
+
+Core is the brain and Home Assistant does the device work. Add a light to Home
+Assistant once, and it appears in Venus. Nothing is set up here.
+
+1. In Home Assistant, open **Settings → Voice assistants → Expose**.
+2. **Remove Party mode.** It opens the lobby door to every guest, and Home
+   Assistant exposes switches by default. Until it's removed, Core refuses all
+   spoken and typed device commands and the page says why.
+3. Expose only what anyone in the room may control, and give devices plain names
+   such as "Bedroom light". Put them in rooms so "the bedroom lights" works.
+
+A request that isn't about the board goes to Home Assistant's built-in matcher
+first. It is quick and needs no internet. What it doesn't recognize goes to
+Gemini, which either answers or rewrites a hint like "it's dark in here" as up
+to three plain commands for Home Assistant. So "turn on the bedroom light" works
+without Gemini, and "now turn it off" needs it.
+Gemini is also told every light's name and state, so those go to Google.
+
+Core never passes on commands about doors, locks, party mode or guests, even
+when Gemini suggests one. It looks at each device after a command, because Home
+Assistant reports success for a light with no power. It never repeats a command
+by itself. The light switches on the Home tab show every light in Home
+Assistant, exposed or not.
 
 ## M3 · Pi microphone test
 
