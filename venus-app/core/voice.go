@@ -155,9 +155,14 @@ func (p *voicePeer) receive(kind int, data []byte) (map[string]any, error) {
 	return nil, nil
 }
 
-func voiceHandler(token string, recognize transcriber) http.HandlerFunc {
+// watch, when given, hears each state change for the web panel.
+func voiceHandler(token string, recognize transcriber, watch ...func(state string, finished bool)) http.HandlerFunc {
 	return voiceSocket(token, func(c *websocket.Conn) {
-		servePCM(c, recognize)
+		servePCM(c, recognize, func(state string, finished bool) {
+			for _, w := range watch {
+				w(state, finished)
+			}
+		})
 	})
 }
 
@@ -187,7 +192,7 @@ func voiceSocket(token string, serve func(*websocket.Conn)) http.HandlerFunc {
 	}
 }
 
-func servePCM(c *websocket.Conn, recognize transcriber) {
+func servePCM(c *websocket.Conn, recognize transcriber, watch func(string, bool)) {
 	p := voicePeer{}
 	if recognize != nil {
 		p.profile = "whisper"
@@ -196,6 +201,7 @@ func servePCM(c *websocket.Conn, recognize transcriber) {
 		if p.id != "" {
 			p.finish("cancelled")
 		}
+		watch(voiceOffline, false)
 		log.Printf("Voice disconnected | turns=%d received=%d bytes", p.turns, p.total)
 	}()
 
@@ -221,15 +227,20 @@ func servePCM(c *websocket.Conn, recognize transcriber) {
 		if err != nil {
 			return
 		}
+		turns := p.turns
 		reply, err := p.receive(kind, data)
 		if err != nil {
 			c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(
 				websocket.ClosePolicyViolation, "invalid Voice message"), time.Now().Add(time.Second))
 			return
 		}
+		watch(p.state(), p.turns > turns)
 		if reply != nil {
 			if reply["type"] == "processing" {
 				p.recognizeOnce(c, recognize)
+				if p.turns > turns {
+					watch(voiceIdle, true)
+				}
 				return
 			}
 			c.SetWriteDeadline(time.Now().Add(time.Second))

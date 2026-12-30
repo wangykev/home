@@ -1,6 +1,6 @@
 # Venus · Core and Voice
 
-Core serves a read-only status page and a liveness check. Voice opens the
+Core serves the [web panel](#web-panel) and a liveness check. Voice opens the
 microphone only for an explicit foreground capture. The meters and session
 test keep audio in RAM. Only the [V2 training collector](voice/training/v2/)
 saves takes you accept. The [M5 test](#m5--voice-to-core) sends active
@@ -29,15 +29,59 @@ Open [the status page](http://127.0.0.1:18100/) or run in another terminal
 curl -fsS http://127.0.0.1:18100/health
 ```
 
-Expect `{"status":"ok","version":"dev"}`. This checks Core only. The page
-shows a snapshot at request time. Stop the foreground server with Ctrl+C.
+Expect `{"status":"ok","version":"dev"}`. This checks Core only. Stop the foreground server with Ctrl+C.
 
-Unset or empty `VENUS_LISTEN_ADDR` uses `127.0.0.1:18100`. The page and
-health check are public. Keep them on loopback. To change the port and version
+Unset or empty `VENUS_LISTEN_ADDR` uses `127.0.0.1:18100`. Keep it on loopback. To change the port and version
 
 ```sh
 (cd core && VENUS_LISTEN_ADDR=127.0.0.1:18101 go run -ldflags '-X main.version=m1' .)
 ```
+
+## Web panel
+
+Try everything with invented answers and a pretend microphone. No key, Pi or
+network is needed, and saved settings go to a temporary copy.
+
+```sh
+(cd core && go run . --demo)
+```
+
+Open <http://127.0.0.1:18100/>. A question containing "fail" shows the error state.
+
+- **Talk** sends typed questions to Gemini. Each browser has its own
+  conversation. It remembers four exchanges for five minutes.
+- **Activity** lists what Core did since it started, without questions or answers.
+- **Settings** edits `voice.local.yaml`. Voice reads it the next time it starts.
+- The ring follows Voice connected to this Core. The M6 foreground trials run
+  their own private Core, so they don't appear here.
+
+Conversations, activity and sign-ins are kept in RAM and end when Core restarts.
+
+| Variable | Purpose |
+| --- | --- |
+| `VENUS_GEMINI_KEY_FILE` | File with the Gemini key. Without it, Talk is off |
+| `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
+| `VENUS_WEB_PASSWORD_FILE` | File with the panel password, 8 characters or more |
+| `VENUS_WEB_ADDR` | Extra address for other devices, such as `0.0.0.0:8090`. Needs the password |
+
+Without a password the panel opens only on the computer running Core. An
+unreadable or short password file locks it. Keep `VENUS_LISTEN_ADDR` on
+loopback, because Voice needs it. The panel uses plain HTTP, so use it only on
+a network you trust, never through a router port forward.
+
+On the Pi, let systemd hand Core the two secret files. Run
+`sudo systemctl edit venus-core` and add
+
+```ini
+[Service]
+LoadCredential=gemini:/etc/venus/gemini.secret
+LoadCredential=panel:/etc/venus/panel.secret
+Environment=VENUS_GEMINI_KEY_FILE=%d/gemini
+Environment=VENUS_WEB_PASSWORD_FILE=%d/panel
+Environment=VENUS_WEB_ADDR=0.0.0.0:8090
+```
+
+Create both files as root with mode 0600, then restart Core.
 
 ## M3 · Pi microphone test
 

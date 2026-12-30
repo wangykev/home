@@ -2,29 +2,101 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Venus Core · Status</title>
-  <style>
-    body { margin: 0; background: #10161d; color: #f2f5f7; font: 1rem/1.5 system-ui, sans-serif; }
-    main { max-width: 28rem; margin: 12vh auto; padding: 1.5rem; }
-    h1 { margin: 0; font-size: 2rem; letter-spacing: -.04em; }
-    dl { margin: 2rem 0; }
-    dl div { display: flex; justify-content: space-between; padding: .85rem 0; border-bottom: 1px solid #32404c; }
-    dt { color: #b1bfcc; }
-    dd { overflow-wrap: anywhere; }
-    strong, a { color: #85e4bf; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#eceef2">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111318">
+  <title>Venus Core</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
 </head>
 <body>
-  <main>
+  <noscript><p class="notice">This page needs JavaScript. Core itself is running.</p></noscript>
+
+  <header class="top">
     <h1>Venus Core</h1>
-    <dl>
-      <div><dt>Core health</dt><dd><strong>{{.Status}}</strong></dd></div>
-      <div><dt>Version</dt><dd><code>{{.Version}}</code></dd></div>
-      <div><dt>Voice</dt><dd>Offline</dd></div>
-      <div><dt>Devices</dt><dd>Mock only</dd></div>
-    </dl>
-    <a href="/health">View health JSON</a>
+    <span id="demo" class="tag" hidden>Demo</span>
+    <span id="link" class="link" role="status" hidden>Reconnecting…</span>
+    <button id="signout" class="quiet" type="button" hidden>Sign out</button>
+  </header>
+
+  <main id="gate" class="gate" hidden>
+    <form id="login" hidden>
+      <h2>Sign in</h2>
+      <label for="password">Panel password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="error" role="alert"></p>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+    <section id="setup" hidden>
+      <h2>The panel is locked</h2>
+      <p>Core needs a password before it can be opened from another device. On the computer running Core, put a password of 8 or more characters in a file and set <code>VENUS_WEB_PASSWORD_FILE</code> to its path, then restart Core.</p>
+      <p>Already did that? Check Core's log for the reason it wasn't accepted.</p>
+    </section>
+    <section id="down" hidden>
+      <h2>Can't reach Core</h2>
+      <p>It may be restarting. This page keeps trying by itself.</p>
+    </section>
   </main>
+
+  <div id="app" class="app" hidden>
+    <aside class="side" aria-label="Venus status">
+      <div class="device">
+        <svg id="ring" class="ring" viewBox="0 0 200 200" aria-hidden="true"></svg>
+      </div>
+      <div class="now">
+        <p id="state" class="state" role="status"></p>
+        <p id="state-note" class="note"></p>
+      </div>
+      <button id="details" class="quiet" type="button" aria-expanded="false" aria-controls="facts">Details</button>
+      <dl id="facts" class="facts"></dl>
+    </aside>
+
+    <div class="work">
+      <div class="tabs" role="tablist" aria-label="Sections">
+        <button role="tab" id="tab-talk" aria-controls="talk" type="button">Talk</button>
+        <button role="tab" id="tab-activity" aria-controls="activity" type="button">Activity</button>
+        <button role="tab" id="tab-settings" aria-controls="settings" type="button">Settings</button>
+      </div>
+
+      <section id="talk" class="panel talk" role="tabpanel" aria-labelledby="tab-talk" tabindex="-1">
+        <div id="log" class="log" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <label class="sr" for="question">Ask Venus</label>
+          <textarea id="question" rows="1" placeholder="Type a question" enterkeyhint="send"></textarea>
+          <button id="send" class="primary" type="submit">Ask</button>
+          <button id="stop" class="primary" type="button" hidden>Stop</button>
+        </form>
+        <div class="under">
+          <span id="memory"></span>
+          <span id="count" class="error"></span>
+          <label class="check" id="speak-wrap" hidden><input id="speak" type="checkbox"> Read answers aloud</label>
+          <button id="clear" class="quiet" type="button" hidden>Clear conversation</button>
+        </div>
+      </section>
+
+      <section id="activity" class="panel" role="tabpanel" aria-labelledby="tab-activity" tabindex="-1" hidden>
+        <p class="lead">What Core has done since it last started. Questions and answers are never listed here.</p>
+        <ol id="events" class="events"></ol>
+      </section>
+
+      <section id="settings" class="panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="-1" hidden>
+        <p id="settings-off" class="lead" hidden></p>
+        <form id="settings-form" hidden>
+          <p class="lead">These take effect the next time Voice starts.</p>
+          <div id="fields"></div>
+          <div id="savebar" class="savebar">
+            <button id="save" class="primary" type="submit">Save settings</button>
+            <button id="discard" type="button">Discard changes</button>
+            <button id="defaults" class="quiet" type="button">Use defaults</button>
+            <span id="save-note" role="status"></span>
+          </div>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <footer class="foot">Version <code>{{.Version}}</code> · <a href="/health">Health check</a></footer>
 </body>
 </html>

@@ -1,0 +1,555 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+//go:embed web
+var webFiles embed.FS
+
+const (
+	sessionCookie = "venus_session"
+	sessionLife   = 30 * 24 * time.Hour
+	maxSessions   = 50
+	maxStreams    = 32
+	minPassword   = 8
+	maxQuestion   = 2048 // bytes, the same limit as dialogue.ask
+	contextLife   = 5 * time.Minute
+	keepExchanges = 100
+)
+
+type panelConfig struct {
+	password string
+	broken   bool // A password was requested but can't be used. Stay locked.
+	respond  responder
+	demo     bool
+	voiceDir string
+}
+
+type exchange struct {
+	At       time.Time `json:"at"`
+	Question string    `json:"question"`
+	Answer   string    `json:"answer"`
+	Millis   int64     `json:"ms"`
+	Fresh    bool      `json:"fresh"` // Started without earlier context.
+}
+
+// session is one browser. Conversations stay in RAM and are never shared
+// between browsers.
+type session struct {
+	busy atomic.Bool // Owns talk while a question runs.
+	talk dialogue
+
+	mu         sync.Mutex
+	seen       time.Time
+	lastAnswer time.Time
+	remembered int
+	exchanges  []exchange
+}
+
+type attempts struct {
+	count int
+	until time.Time
+}
+
+type panel struct {
+	panelConfig
+	hub     *hub
+	voice   *voiceFile
+	digest  [32]byte
+	streams atomic.Int32
+
+	mu       sync.Mutex
+	sessions map[string]*session
+	failures map[string]attempts
+}
+
+func newPanel(c panelConfig) *panel {
+	p := &panel{panelConfig: c, hub: newHub(), sessions: map[string]*session{}, failures: map[string]attempts{}}
+	p.digest = sha256.Sum256([]byte(c.password))
+	if c.voiceDir != "" {
+		p.voice = &voiceFile{dir: c.voiceDir}
+	}
+	p.hub.log("info", "Core started")
+	return p
+}
+
+// readSecret takes one line from a file, so secrets stay out of the process
+// environment and command line.
+func readSecret(variable string) (string, bool) {
+	path := os.Getenv(variable)
+	if path == "" {
+		return "", true
+	}
+	b, err := os.ReadFile(path)
+	text := strings.TrimRight(string(b), "\r\n")
+	if err != nil || text == "" || strings.ContainsAny(text, "\r\n") {
+		log.Printf("%s must name a readable file with one line.", variable)
+		return "", false
+	}
+	return text, true
+}
+
+func panelFromEnv() *panel {
+	c := panelConfig{voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
+	password, ok := readSecret("VENUS_WEB_PASSWORD_FILE")
+	if ok && password != "" && len(password) < minPassword {
+		log.Printf("The panel password needs at least %d characters.", minPassword)
+		ok = false
+	}
+	c.password, c.broken = password, !ok
+	if key, ok := readSecret("VENUS_GEMINI_KEY_FILE"); ok && key != "" {
+		if strings.ContainsAny(key, " \t") {
+			log.Print("The Gemini key file must contain only the key.")
+		} else {
+			c.respond = gemini(key)
+		}
+	}
+	return newPanel(c)
+}
+
+func localRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !net.ParseIP(host).IsLoopback() || r.Header.Get("X-Forwarded-For") != "" {
+		return false
+	}
+	// Checking the name stops other websites from reaching the panel through
+	// a domain that resolves to this computer.
+	name := r.Host
+	if h, _, err := net.SplitHostPort(name); err == nil {
+		name = h
+	}
+	name = strings.Trim(name, "[]")
+	return name == "localhost" || net.ParseIP(name).IsLoopback()
+}
+
+// lock says what stands between this request and the panel.
+func (p *panel) lock(r *http.Request) string {
+	switch {
+	case p.broken:
+		return "setup"
+	case p.password != "":
+		if p.find(r) == nil {
+			return "login"
+		}
+	case !localRequest(r):
+		return "setup"
+	}
+	return ""
+}
+
+func (p *panel) find(r *http.Request) *session {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[c.Value]
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Since(s.seen) > sessionLife {
+		delete(p.sessions, c.Value)
+		return nil
+	}
+	s.seen = time.Now()
+	return s
+}
+
+func (p *panel) start(w http.ResponseWriter) (*session, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, err
+	}
+	id := hex.EncodeToString(raw[:])
+	s := &session{seen: time.Now(), talk: dialogue{respond: p.respond}}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.sessions) >= maxSessions {
+		oldest, when := "", time.Now()
+		for key, other := range p.sessions {
+			other.mu.Lock()
+			if other.seen.Before(when) {
+				oldest, when = key, other.seen
+			}
+			other.mu.Unlock()
+		}
+		delete(p.sessions, oldest)
+	}
+	p.sessions[id] = s
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: id, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionLife.Seconds())})
+	return s, nil
+}
+
+func send(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		log.Printf("write panel reply: %v", err)
+	}
+}
+
+func fail(w http.ResponseWriter, status int, text string) {
+	send(w, status, map[string]string{"error": text})
+}
+
+// receive accepts same-origin JSON only, which a form on another site can't send.
+func receive(w http.ResponseWriter, r *http.Request, into any) bool {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+			fail(w, http.StatusForbidden, "This request came from another site.")
+			return false
+		}
+	}
+	if kind, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); kind != "application/json" {
+		fail(w, http.StatusUnsupportedMediaType, "Expected JSON.")
+		return false
+	}
+	// Bound slow uploads only. A lasting deadline would also end live updates.
+	conn := http.NewResponseController(w)
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	d.DisallowUnknownFields()
+	bad := d.Decode(into) != nil || d.Decode(new(any)) != io.EOF
+	conn.SetReadDeadline(time.Time{})
+	if bad {
+		fail(w, http.StatusBadRequest, "That request wasn't understood.")
+		return false
+	}
+	return true
+}
+
+func (p *panel) guard(next func(http.ResponseWriter, *http.Request, *session)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s := p.find(r)
+		if p.lock(r) != "" || s == nil {
+			fail(w, http.StatusUnauthorized, "Sign in again.")
+			return
+		}
+		next(w, r, s)
+	}
+}
+
+type status struct {
+	Voice  voiceStatus `json:"voice"`
+	Events []activity  `json:"events"`
+	Host   hostStats   `json:"host"`
+	Now    time.Time   `json:"now"`
+}
+
+func (p *panel) status() status {
+	voice, events := p.hub.snapshot()
+	return status{voice, events, readHost(), time.Now()}
+}
+
+func (p *panel) state(w http.ResponseWriter, r *http.Request) {
+	reply := map[string]any{"version": version, "demo": p.demo, "lock": p.lock(r)}
+	if reply["lock"] != "" {
+		send(w, http.StatusOK, reply)
+		return
+	}
+	s := p.find(r)
+	if s == nil {
+		var err error
+		if s, err = p.start(w); err != nil {
+			fail(w, http.StatusInternalServerError, "Couldn't start a session.")
+			return
+		}
+	}
+	s.mu.Lock()
+	reply["exchanges"] = append([]exchange{}, s.exchanges...)
+	reply["remembered"] = s.current()
+	s.mu.Unlock()
+	reply["chat"] = p.respond != nil
+	reply["signed_in"] = p.password != ""
+	reply["status"] = p.status()
+	if p.voice != nil {
+		view, err := p.voice.view()
+		if err != nil {
+			log.Printf("read Voice settings: %v", err)
+			reply["settings_error"] = "The Voice settings file couldn't be read. Check it for typos."
+		} else {
+			reply["settings"] = view
+		}
+	}
+	send(w, http.StatusOK, reply)
+}
+
+// current is how many exchanges the next question can refer to. Hold mu.
+func (s *session) current() int {
+	if time.Since(s.lastAnswer) > contextLife {
+		return 0
+	}
+	return s.remembered
+}
+
+func (p *panel) login(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if !receive(w, r, &body) {
+		return
+	}
+	if p.broken || p.password == "" {
+		fail(w, http.StatusConflict, "Signing in isn't set up.")
+		return
+	}
+	who, _, _ := net.SplitHostPort(r.RemoteAddr)
+	// Count the attempt before checking it, so parallel guesses can't slip by.
+	p.mu.Lock()
+	a := p.failures[who]
+	if wait := time.Until(a.until); wait > 0 {
+		p.mu.Unlock()
+		fail(w, http.StatusTooManyRequests, fmt.Sprintf("Too many tries. Wait %d seconds.", int(wait.Seconds())+1))
+		return
+	}
+	if len(p.failures) > 1000 {
+		p.failures = map[string]attempts{}
+	}
+	a.count++
+	if a.count >= 5 {
+		a = attempts{0, time.Now().Add(time.Minute)}
+	}
+	p.failures[who] = a
+	p.mu.Unlock()
+
+	given := sha256.Sum256([]byte(body.Password))
+	if subtle.ConstantTimeCompare(given[:], p.digest[:]) != 1 {
+		p.hub.log("bad", "Wrong password from %s", who)
+		fail(w, http.StatusForbidden, "Wrong password.")
+		return
+	}
+	p.mu.Lock()
+	delete(p.failures, who)
+	p.mu.Unlock()
+	if _, err := p.start(w); err != nil {
+		fail(w, http.StatusInternalServerError, "Couldn't start a session.")
+		return
+	}
+	p.hub.log("info", "Signed in from %s", who)
+	send(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (p *panel) logout(w http.ResponseWriter, r *http.Request, _ *session) {
+	if !receive(w, r, &struct{}{}) {
+		return
+	}
+	c, _ := r.Cookie(sessionCookie)
+	p.mu.Lock()
+	delete(p.sessions, c.Value)
+	p.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	send(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func explain(err error) string {
+	switch {
+	case errors.Is(err, quota):
+		return "Gemini's usage limit was reached. Wait a minute and try again."
+	case errors.Is(err, denied):
+		return "Gemini refused the request. Check the API key and its project."
+	case errors.Is(err, slow), errors.Is(err, context.DeadlineExceeded):
+		return "Gemini took too long to answer. Try again."
+	case errors.Is(err, unreachable):
+		return "Couldn't reach Gemini. Check the internet connection."
+	case errors.Is(err, blocked):
+		return "Gemini didn't give a complete answer. Try asking another way."
+	}
+	return "Gemini isn't answering right now. Try again."
+}
+
+func (p *panel) ask(w http.ResponseWriter, r *http.Request, s *session) {
+	var body struct {
+		Text string `json:"text"`
+	}
+	if !receive(w, r, &body) {
+		return
+	}
+	text := strings.TrimSpace(body.Text)
+	switch {
+	case p.respond == nil:
+		fail(w, http.StatusConflict, "Gemini isn't set up yet.")
+		return
+	case text == "":
+		fail(w, http.StatusBadRequest, "Type a question first.")
+		return
+	case len(text) > maxQuestion:
+		fail(w, http.StatusBadRequest, "That question is too long. Shorten it and try again.")
+		return
+	case !s.busy.CompareAndSwap(false, true):
+		fail(w, http.StatusConflict, "Venus is still answering your last question.")
+		return
+	}
+	defer s.busy.Store(false)
+	// The server's normal write limit is shorter than Gemini's.
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	s.mu.Lock()
+	fresh := s.current() == 0
+	s.mu.Unlock()
+	began := time.Now()
+	answer, err := s.talk.ask(ctx, text, !fresh)
+	if r.Context().Err() != nil {
+		return // Stopped by the person asking.
+	}
+	if err != nil {
+		p.hub.log("bad", "A typed question failed: %v", err)
+		fail(w, http.StatusBadGateway, explain(err))
+		return
+	}
+	done := exchange{began, text, answer, time.Since(began).Milliseconds(), fresh}
+	s.mu.Lock()
+	s.lastAnswer, s.remembered = time.Now(), len(s.talk.history)/2
+	s.exchanges = append(s.exchanges, done)
+	if len(s.exchanges) > keepExchanges {
+		s.exchanges = append([]exchange(nil), s.exchanges[1:]...)
+	}
+	remembered := s.remembered
+	s.mu.Unlock()
+	p.hub.log("good", "Typed question answered in %.1f s", float64(done.Millis)/1000)
+	send(w, http.StatusOK, map[string]any{"exchange": done, "remembered": remembered})
+}
+
+func (p *panel) clear(w http.ResponseWriter, r *http.Request, s *session) {
+	if !receive(w, r, &struct{}{}) {
+		return
+	}
+	if !s.busy.CompareAndSwap(false, true) {
+		fail(w, http.StatusConflict, "Venus is still answering. Stop it first.")
+		return
+	}
+	defer s.busy.Store(false)
+	s.talk.history = nil
+	s.mu.Lock()
+	s.exchanges, s.remembered = nil, 0
+	s.mu.Unlock()
+	send(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (p *panel) saveSettings(w http.ResponseWriter, r *http.Request, _ *session) {
+	var body voiceValues
+	if !receive(w, r, &body) {
+		return
+	}
+	if p.voice == nil {
+		fail(w, http.StatusConflict, "Voice settings aren't set up here.")
+		return
+	}
+	if err := body.check(); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := p.voice.save(body)
+	if err != nil {
+		log.Printf("save Voice settings: %v", err)
+		p.hub.log("bad", "Voice settings couldn't be saved")
+		fail(w, http.StatusInternalServerError, "Couldn't save the settings file. Check that Core can write to its folder.")
+		return
+	}
+	p.hub.log("info", "Voice settings saved")
+	send(w, http.StatusOK, view)
+}
+
+// live sends the newest status on every change, and every five seconds.
+func (p *panel) live(w http.ResponseWriter, r *http.Request, _ *session) {
+	if p.streams.Add(1) > maxStreams {
+		p.streams.Add(-1)
+		fail(w, http.StatusServiceUnavailable, "Too many open pages.")
+		return
+	}
+	defer p.streams.Add(-1)
+	changed, stop := p.hub.subscribe()
+	defer stop()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	out := http.NewResponseController(w)
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		if p.lock(r) != "" || p.find(r) == nil {
+			return // Signed out elsewhere.
+		}
+		b, err := json.Marshal(p.status())
+		if err != nil {
+			return
+		}
+		out.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil || out.Flush() != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-changed:
+		case <-tick.C:
+		}
+	}
+}
+
+func (p *panel) mount(mux *http.ServeMux) {
+	page := template.Must(template.ParseFS(webFiles, "web/index.html"))
+	assets, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		panic(err)
+	}
+	// Only the root, so missing API paths still return 404.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if err := page.Execute(w, map[string]string{"Version": version}); err != nil {
+			log.Printf("write panel: %v", err)
+		}
+	})
+	for _, name := range []string{"app.css", "app.js", "icon.svg"} {
+		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFileFS(w, r, assets, name)
+		})
+	}
+	mux.HandleFunc("GET /api/state", p.state)
+	mux.HandleFunc("POST /api/login", p.login)
+	mux.HandleFunc("GET /api/live", p.guard(p.live))
+	mux.HandleFunc("POST /api/logout", p.guard(p.logout))
+	mux.HandleFunc("POST /api/ask", p.guard(p.ask))
+	mux.HandleFunc("POST /api/clear", p.guard(p.clear))
+	mux.HandleFunc("PUT /api/settings", p.guard(p.saveSettings))
+}
+
+func secure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "+
+			"img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
