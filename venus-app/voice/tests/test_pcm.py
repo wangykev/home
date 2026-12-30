@@ -134,3 +134,30 @@ def test_early_stop_closes_stream(monkeypatch):
     with closing(main.capture(CaptureBuffer(), "fake", 1)) as frames:
         next(frames)
     assert stopped == [True]
+
+
+def test_endless_capture_forgives_old_interruptions(monkeypatch):
+    commands, rounds = [], []
+
+    class Child:
+        def __init__(self, command, **_):
+            commands.append(command)
+            raise FileNotFoundError
+
+    monkeypatch.setattr(main.subprocess, "Popen", Child)
+    with pytest.raises(RuntimeError, match="arecord is missing"):
+        next(main.capture(CaptureBuffer(), "fake", main.inf))
+    assert "-s" not in commands[0]
+
+    def flaky(*args):
+        rounds.append(args)
+        if len(rounds) <= 5:  # More interruptions than a timed capture allows.
+            yield stereo(1, 2)
+
+    monkeypatch.setattr(main, "read_pcm", flaky)
+    monkeypatch.setattr(main.time, "sleep", lambda _: None)
+    frames = []
+    with pytest.raises(RuntimeError, match="ended early"):  # A mic that's really gone.
+        for frame in main.capture(CaptureBuffer(), "fake", main.inf):
+            frames.append(frame)
+    assert len(frames) == 5 and len(rounds) == 7

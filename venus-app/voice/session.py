@@ -1,8 +1,10 @@
-"""Foreground conversation test. One mic, local detection and optional local transcription."""
+"""Voice conversations. One mic, local detection and optional local transcription."""
 
 import argparse
 from contextlib import closing, nullcontext
+from math import inf
 from pathlib import Path
+import signal
 import sys
 from uuid import uuid4
 
@@ -188,10 +190,11 @@ def run(config, detector, seconds, show=None, link=None, whisper=None):
     session = Conversation(config, detector, whisper.submit if whisper else discard, notify, link)
     mode = "active speech to Core" if link else "RAM only"
     output = "local Whisper · terminal text only" if whisper else "silent mock reply"
-    if whisper and whisper.chat:
+    if whisper and (whisper.chat or whisper.link):
         mode, output = "local audio", "completed transcripts to Core · " + (
             "spoken replies" if whisper.play else "terminal replies")
-    print(f"Starting mic for {seconds}s | {mode} | {output} | Ctrl+C to stop")
+    length = "until stopped" if seconds == inf else f"for {seconds}s"
+    print(f"Starting mic {length} | {mode} | {output} | Ctrl+C to stop")
     notify("IDLE", "say Hey Venus")
     try:
         with closing(capture(session.buffer, config["audio"]["device"], seconds,
@@ -216,10 +219,16 @@ def run(config, detector, seconds, show=None, link=None, whisper=None):
     return 0
 
 
+def interrupt(*_):
+    raise KeyboardInterrupt
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--seconds", type=int, help="open mic for 1–60 seconds")
+    action.add_argument("--always", action="store_true",
+                        help="listen until stopped, through Core restarts. Needs --venus")
     action.add_argument("--check-config", action="store_true", help="validate without the mic")
     parser.add_argument("--ring", action="store_true", help="drive the ReSpeaker LEDs during capture")
     output = parser.add_mutually_exclusive_group()
@@ -237,9 +246,14 @@ def main():
     parser.add_argument("--max-speech-seconds", type=int, help="temporary capture cap")
     args = parser.parse_args()
     if (args.ring or args.core or args.whisper or args.gemini or args.venus) and args.check_config:
-        parser.error("--ring, --core, --gemini, --venus and --whisper require --seconds")
+        parser.error("--ring, --core, --gemini, --venus and --whisper require the mic")
+    if args.always and not args.venus:
+        parser.error("--always requires --venus")
     if args.seconds is not None and not 1 <= args.seconds <= 60:
         parser.error("--seconds must be 1–60")
+    if args.always:
+        args.seconds = inf
+        signal.signal(signal.SIGTERM, interrupt)  # A service stop also restores the ring.
     try:
         config = settings(args.config)
         if "wake" not in config or "conversation" not in config:
@@ -275,7 +289,7 @@ def main():
                     chat=args.gemini or args.venus,
                     speaker=None if args.speaker == "none" else args.speaker,
                     # Core may wait 20 s for its turn, then search or write a recipe for 45 s.
-                    patience=70 if args.venus else 18)
+                    patience=70 if args.venus else 18, always=args.always)
             with recognition as whisper, connection as link, lights as show:
                 return run(config, detector, args.seconds, show, link=link, whisper=whisper)
     except KeyboardInterrupt:

@@ -20,7 +20,7 @@ conversation:
   pre_roll_ms: 300          # Extra history before speech confirmation begins.
   no_speech_timeout_ms: 5000
   max_speech_seconds: 20   # Includes pre-roll and trailing silence.
-  follow_up_seconds: 8     # After playback finishes. Zero requires a new wake.
+  follow_up_seconds: 0     # Zero needs "Hey Venus" every time. Otherwise listens this long after a reply.
 
 # ReSpeaker ring only. Quote hex values so YAML doesn't treat them as comments.
 # Only ring.py --demo and session.py --seconds N --ring drive LEDs.

@@ -439,7 +439,7 @@ command opens the microphone. Ctrl+C stops early.
 export PATH="$HOME/.local/bin:$PATH" UV_LINK_MODE=copy
 uv run --locked python -m pytest -q
 uv run --locked python session.py --check-config
-uv run --locked python session.py --seconds 40
+uv run --locked python session.py --seconds 40 --follow-up-seconds 8
 ```
 
 1. Say “Hey Venus, turn the lights on” without pausing. Look for
@@ -453,7 +453,7 @@ uv run --locked python session.py --seconds 40
 4. Say “Hey Venus” alone. Expect `LISTENING`, then `IDLE` after five
    seconds without speech. A clean 40-second run has 4,000 frames and zero gaps.
 
-For a quick limit test, run `uv run --locked python session.py --seconds 15 --max-speech-seconds 3 --follow-up-seconds 0`.
+For a quick limit test, run `uv run --locked python session.py --seconds 15 --max-speech-seconds 3`.
 Wake Venus and talk continuously for four seconds. Expect `IDLE` with
 `capture limit` and no reply. A new wake and short request should return
 directly to idle after the mock reply.
@@ -462,7 +462,9 @@ Tune `conversation` in `voice.local.yaml` beside the example. The 20-second
 cap includes the speech onset window, up to 300 ms of extra history and
 trailing silence. Pre-roll can include the tail of “Hey Venus”. Only audio
 after detection votes for speech. A capture gap drops the turn and requires
-a fresh wake. Set `follow_up_seconds` to zero to require a wake every time.
+a fresh wake. `follow_up_seconds` is zero, so every request needs “Hey Venus”.
+An existing `voice.local.yaml` keeps its own value. The trials that ask for
+follow-ups turn them on for one run with `--follow-up-seconds 8`.
 
 ## M4.3a · Collect real wake phrase examples
 
@@ -490,7 +492,7 @@ are previews only. The demo doesn't mute the microphone or simulate a fault.
 Exit the collector before opening the mic. Run one ring test at a time.
 
 ```sh
-uv run --locked python session.py --seconds 40 --ring
+uv run --locked python session.py --seconds 40 --ring --follow-up-seconds 8
 ```
 
 Say “Hey Venus”, pause briefly, then ask a question. Expect blue on wake,
@@ -585,7 +587,7 @@ mic for its stated duration. Omit `--ring` if USB permissions have reset.
 
 ```sh
 uv run --locked python session.py --core --seconds 10
-uv run --locked python session.py --core --ring --seconds 40
+uv run --locked python session.py --core --ring --seconds 40 --follow-up-seconds 8
 ```
 
 1. Stay quiet for the first run. Check Terminal B for `turns=0 received=0 bytes`.
@@ -655,11 +657,11 @@ to Core through a private pipe. Keep it out of commands, files and Git.
 When ready to open the mic, run
 
 ```sh
-bash voice/chat.sh --seconds 60
+bash voice/chat.sh --seconds 60 --follow-up-seconds 8
 ```
 
 Say “Hey Venus” and a question. Wait for the answer and `FOLLOW_UP` before
-asking another question. Each reply opens eight seconds by default. After
+asking another question. Each reply opens eight seconds. After
 `IDLE`, a fresh wake starts a new conversation. Add `--follow-up-seconds 15`
 to allow more reading time, or use zero for a single turn. Ctrl+C stops the
 trial early. Follow-up speech can include other people within mic range.
@@ -691,8 +693,7 @@ appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
 `chat.sh` can only talk. With `--venus`, Voice sends what it heard to a running
 Core instead, which treats it like a typed question. The board, lights, timers,
 recipes, live answers and the shared conversation all work, and the page shows
-the question. This still runs by hand for up to 60 seconds, and has not been
-tried on the Pi yet.
+the question. This has not been tried on the Pi yet.
 
 In the same Pi folder, start Core in one terminal with the
 [panel's variables](#web-panel) you want. Save the Gemini key in
@@ -713,6 +714,53 @@ VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)" .venv/bin/python -B voice/sessio
 
 Say “Hey Venus, set a timer for ten minutes”, then ask “How long is left?” on the
 page. Use pretend lights and a pretend board by adding `--demo` to `./venus-core`.
+
+#### Keep Voice listening
+
+`--always` replaces `--seconds 60` and listens until you stop it. **The microphone
+stays open the whole time.** Audio stays in memory on the Pi, and only what you say
+after “Hey Venus” is transcribed. Voice reconnects when Core restarts, and the ring
+turns orange while it can't reach Core. An answer that takes too long only loses
+that question. Outside a terminal, Voice doesn't log what was said.
+
+Every question needs “Hey Venus”, so talking to someone else after an answer is
+ignored. Venus still remembers the conversation. If the Pi has a `voice.local.yaml`,
+set `follow_up_seconds: 0` there too.
+
+```sh
+VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)" .venv/bin/python -B voice/session.py --venus --always --ring
+```
+
+Once that works, start it with the Pi. Run this in the same folder, without `sudo`.
+The folder must stay where it is.
+
+```sh
+(umask 077 && printf 'VENUS_VOICE_TOKEN=%s\n' "$(cat ~/.venus/voice.token)" > ~/.venus/voice.env)
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/venus-listen.service <<EOF
+[Unit]
+Description=Venus Voice, always listening
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=$PWD
+EnvironmentFile=%h/.venus/voice.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$PWD/.venv/bin/python -B voice/session.py --venus --always --ring
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable --now venus-listen
+loginctl enable-linger
+```
+
+This starts Voice only. Core must be running with the same token. See what Voice
+is doing with `journalctl --user -u venus-listen -f`. Stop it, and keep it
+off, with `systemctl --user disable --now venus-listen`.
 
 Tools and device execution are outside the `chat.sh` trial. Each turn uses one Gemini request. For a rate limit, check the
 project dashboard and wait for quota. If Gemini returns HTTP 503, try again
@@ -736,7 +784,7 @@ wake, command, follow-up and expiry with the mic and ring off. On the Pi,
 use the printed `cd` command, then run
 
 ```sh
-.venv/bin/python -B voice/session.py --whisper --seconds 60
+.venv/bin/python -B voice/session.py --whisper --seconds 60 --follow-up-seconds 8
 ```
 
 1. Say “Hey Venus” and a short request. Pause for the transcript.
@@ -745,7 +793,7 @@ use the printed `cd` command, then run
    is ignored.
 3. Wait for `IDLE`. Ordinary speech should now be ignored until “Hey Venus”.
 
-Use `--follow-up-seconds 12` to extend the window or `0` to disable it.
+Use `--follow-up-seconds 12` to extend the window, or leave it out to disable it.
 Add `--silence-ms 500` for shorter pauses or `--ring` for LED feedback.
 The mic stays open for the timed run. Ctrl+C stops it early. Only completed
 turns go to local Whisper. Audio stays in RAM and transcripts appear in

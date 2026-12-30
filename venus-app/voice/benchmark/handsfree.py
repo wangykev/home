@@ -2,14 +2,18 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+import sys
 from time import monotonic
 
 from .tune import recognize, resident
 
 
 class HandsFree:
-    def __init__(self, submit, chat=None, play=None, patience=18):
+    def __init__(self, submit, chat=None, play=None, patience=18, link=None, words=True):
         self.chat = chat
+        self.link = link  # Set to follow Core through restarts instead of stopping.
+        self.offline = False
+        self.words = words  # Print what was said. Never into a system log.
         self.patience = patience  # Seconds to wait for an answer.
         self.play = play  # Opens the speaker for one reply.
         self.sound = None
@@ -28,7 +32,30 @@ class HandsFree:
         self.deadline = monotonic() + 45
         self.pending = self.decode(pcm)
 
+    def online(self, session):
+        """Follow the current connection. A change drops the turn, never replays it."""
+        current = self.link.channel
+        if current and current.failed:
+            current = None
+        if current is not self.chat or (current is None and not self.offline):
+            self.hush()
+            if session.state != "IDLE":
+                session.cancel("Core disconnected")
+            session.detector.reset()
+            self.chat = current
+            self.active = False
+            self.awaiting = None
+            self.offline = current is None
+            if self.offline:
+                session.notify("ERROR", "no connection to Core, not listening")
+            else:
+                session.notify("IDLE", "connected to Core, say Hey Venus")
+        return current is not None
+
     def feed(self, session, frame):
+        if self.link and not self.online(session):
+            session.feed(frame, draining=True)
+            return
         if self.chat:
             if self.chat.failed:
                 raise RuntimeError("Conversation link lost. Restart the foreground trial.")
@@ -50,9 +77,9 @@ class HandsFree:
         # Keep draining ALSA while thinking. After a capture gap, wait for the
         # cancelled result to drain before arming the next wake. Never queue PCM.
         session.feed(frame, draining=True)
-        if monotonic() >= self.deadline:
-            raise TimeoutError("Local Whisper timed out")
         if not self.pending.done():
+            if monotonic() >= self.deadline:
+                raise TimeoutError("Local Whisper timed out")
             return
         text, delay, _, _ = self.pending.result()
         self.pending = None
@@ -62,7 +89,7 @@ class HandsFree:
             session.cancel("no text recognized")
             return
         self.transcripts += 1
-        print(f"       WHISPER    {delay:.0f} ms  ·  {text}", flush=True)
+        print(f"       WHISPER    {delay:.0f} ms" + f"  ·  {text}" * self.words, flush=True)
         if self.chat is None:
             session.finish_turn()
             return
@@ -74,17 +101,21 @@ class HandsFree:
 
     def receive(self, session, frame):
         session.feed(frame, draining=True)
-        if monotonic() >= self.deadline:
-            raise TimeoutError("Core conversation timed out")
         reply = self.chat.result(self.awaiting)
         if not reply:
+            if monotonic() < self.deadline:
+                return
+            if not self.link:
+                raise TimeoutError("Core conversation timed out")
+            self.awaiting = None
+            session.cancel("Core took too long")
             return
         self.awaiting = None
         answer = reply.get("answer")
         if reply["type"] != "done" or not isinstance(answer, str) or not answer.isprintable() or not answer:
             session.cancel(reply.get("reason", "Core cancelled"))
             return
-        print(f"       VENUS      {answer}", flush=True)
+        print(f"       VENUS      {answer if self.words else 'answered'}", flush=True)
         if self.play is None or reply.get("speech") is not True:
             session.finish_turn()
             return
@@ -136,18 +167,19 @@ class HandsFree:
 
 
 @contextmanager
-def local_whisper(*, chat=False, speaker=None, patience=18):
+def local_whisper(*, chat=False, speaker=None, patience=18, always=False):
     from core_link import connected
     from playback import Playback
 
-    connection = connected("gemini", spoken=speaker is not None) if chat else nullcontext()
+    connection = connected("gemini", spoken=speaker is not None, keep=always) if chat else nullcontext()
     # Exit in reverse order so Ctrl+C stops the child before joining the pipe reader.
     with ThreadPoolExecutor(max_workers=1) as pool, resident() as worker, connection as link:
         def submit(pcm):
             return pool.submit(recognize, worker, pcm, "medium", 4, alarm=False)
 
-        play = (lambda: Playback(speaker)) if link and link.spoken else None
-        whisper = HandsFree(submit, link.channel if link else None, play, patience)
+        play = (lambda: Playback(speaker)) if link and (link.spoken or always and speaker) else None
+        whisper = HandsFree(submit, link.channel if link else None, play, patience,
+                            link=link if always else None, words=not always or sys.stdout.isatty())
         try:
             yield whisper
         finally:

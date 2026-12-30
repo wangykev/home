@@ -115,7 +115,7 @@ fi
                 exec ./venus-core --check-chat
             fi
             if test "$TRIAL" = handsfree; then
-                echo "For live speech: .venv/bin/python -B voice/session.py --whisper --seconds 60"
+                echo "For live speech: .venv/bin/python -B voice/session.py --whisper --seconds 60 --follow-up-seconds 8"
                 exec .venv/bin/python -B voice/check_handsfree.py
             fi
             echo "For live speech: .venv/bin/python -B voice/auto.py --mic"

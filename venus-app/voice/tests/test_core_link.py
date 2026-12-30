@@ -112,3 +112,41 @@ def test_worker_reconnects_with_new_handshake_and_no_replay(monkeypatch):
     asyncio.run(asyncio.wait_for(link.run(), 2))
     assert old[0].failed and not old[0].pending
     assert [[json.loads(msg) for msg in attempt] for attempt in sent] == [[wire.HELLO]] * 2
+
+
+def test_always_on_link_waits_for_core_and_its_voice(monkeypatch, capsys):
+    monkeypatch.setattr(wire, "credentials", lambda: ("ws://127.0.0.1:18100/ws/voice", "a"*64))
+    link = wire.Link("gemini", spoken=True, keep=True)
+    # Core is away twice, then has no speech key, then restarts with one.
+    replies = [None, None, ["text"], ["text", "tts"]]
+    hellos, spoken = [], []
+
+    class Socket:
+        close_code = None
+
+        async def __aenter__(self):
+            self.capabilities = replies.pop(0)
+            if self.capabilities is None:
+                raise ConnectionRefusedError
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, data):
+            hellos.append(json.loads(data)["capabilities"])
+
+        async def recv(self):
+            if link.channel is None:
+                return json.dumps({"type": "ready", "version": 1, "capabilities": self.capabilities})
+            spoken.append(link.spoken)
+            if replies:
+                raise ConnectionError
+            link.stop.set()
+            raise TimeoutError
+
+    monkeypatch.setattr(wire, "LocalSocket", lambda *a, **kw: Socket())
+    monkeypatch.setattr(wire.random, "uniform", lambda *_: 0)
+    asyncio.run(asyncio.wait_for(link.run(), 2))
+    assert hellos == [["text", "tts"]] * 2 and spoken == [False, True]
+    assert capsys.readouterr().out.count("ConnectionRefusedError") == 1

@@ -4,6 +4,7 @@ import argparse
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import closing
+from math import inf
 import os
 from select import select
 from struct import Struct
@@ -61,8 +62,10 @@ def read_pcm(device: str, samples: int, deadline: float) -> Iterator[bytes]:
     bytes_left = samples * 4  # Two 16-bit channels per sample time.
     command = [
         "arecord", "-q", "--fatal-errors", "-D", device, "-t", "raw",
-        "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "2", "-s", str(samples),
+        "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "2",
     ]
+    if samples != inf:
+        command += ["-s", str(samples)]
     with subprocess.Popen(command, stdout=subprocess.PIPE, bufsize=0) as child:
         try:
             fd = child.stdout.fileno()
@@ -92,16 +95,22 @@ def read_pcm(device: str, samples: int, deadline: float) -> Iterator[bytes]:
 
 def capture(buffer: CaptureBuffer, device: str, seconds: int, *,
             on_gap: Callable[[], None] | None = None) -> Iterator[bytes]:
-    """Yield a finite number of frames. Reopen a lost device at most twice."""
+    """Yield frames for this long, or until closed if seconds is inf.
+
+    Reopen a lost device at most twice. Without an end, audio resets that count.
+    """
     remaining = seconds * FRAMES_PER_SECOND
     deadline = time.monotonic() + seconds + 3
-    for attempt in range(3):
+    attempt = 0
+    while True:
         buffer.reset()
         try:
             with closing(read_pcm(device, remaining * SAMPLES, deadline)) as stream:
                 for chunk in stream:
                     for frame in buffer.feed(chunk):
                         remaining -= 1
+                        if remaining == inf:
+                            attempt = 0
                         yield frame
                         if not remaining:
                             return
@@ -116,7 +125,8 @@ def capture(buffer: CaptureBuffer, device: str, seconds: int, *,
         if on_gap is not None:
             on_gap()
         print("Capture interrupted. History cleared. Reopening ALSA...", file=sys.stderr)
-        time.sleep(0.25 * (attempt + 1))
+        attempt += 1
+        time.sleep(0.25 * attempt)
 
 
 def main() -> int:

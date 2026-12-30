@@ -425,3 +425,87 @@ def test_gap_silences_speech_and_late_audio(spoken):
     assert r.wire.audio(r.turn) == (b"", None) and not r.wire.speech
     with pytest.raises(ValueError):
         r.wire.receive(b"ef")
+
+
+@pytest.fixture
+def always(make_session):
+    """A Voice that follows Core through restarts, with its first question sent."""
+    link = SimpleNamespace(channel=Channel())
+    future = Future()
+    future.set_result(("My secret question", 100, 0, 0))
+    whisper = HandsFree(lambda _: future, link.channel, link=link, words=False)
+    s = make_session(follow_up_seconds=1)
+    s.on_audio = whisper.submit
+
+    def ask():
+        feed(s, wake=True)
+        speak(s)
+        turn = finish(s)
+        whisper.feed(s, QUIET)
+        return turn
+
+    return SimpleNamespace(link=link, whisper=whisper, s=s, ask=ask, turn=ask())
+
+
+def test_always_on_survives_a_core_restart(always):
+    r = always
+    old = r.link.channel
+    old.drop()  # Failed, but not replaced yet.
+    r.s.detector.feed.side_effect = lambda _, armed: armed
+    for _ in range(3):
+        r.whisper.feed(r.s, LOUD)
+    assert r.s.state == "IDLE" and r.s.turn is None and not r.s.buffer
+    assert [c.args[0] for c in r.s.notify.call_args_list][-2:] == ["IDLE", "ERROR"]
+    r.link.channel = Channel()
+    r.s.detector.feed.side_effect = lambda _, armed: False
+    r.whisper.feed(r.s, QUIET)
+    assert r.s.notify.call_args.args[0] == "IDLE"
+    assert r.link.channel.take() is None  # Never asks the old question again.
+    turn = r.ask()
+    assert turn != r.turn and json.loads(r.link.channel.take())["session_id"] == turn
+
+
+def test_always_on_drops_only_a_slow_answer(always, monkeypatch):
+    r = always
+    r.link.channel.take()
+    late = r.whisper.deadline + 1
+    monkeypatch.setattr("benchmark.handsfree.monotonic", lambda: late)
+    r.whisper.feed(r.s, QUIET)
+    assert r.s.state == "IDLE"
+    r.whisper.feed(r.s, QUIET)
+    assert json.loads(r.link.channel.take()) == {"type": "reset", "session_id": None}
+    r.ask()
+    assert r.s.state == "THINKING"
+
+
+def test_always_on_keeps_words_out_of_the_log(always, capsys):
+    r = always
+    r.link.channel.receive(json.dumps(dict(type="done", session_id=r.turn, answer="Private answer")))
+    r.whisper.feed(r.s, QUIET)
+    out = capsys.readouterr().out
+    assert r.s.state == "FOLLOW_UP" and "VENUS" in out and "Private" not in out
+    r.ask()
+    out = capsys.readouterr().out
+    assert "WHISPER" in out and "secret" not in out
+
+
+def test_always_on_needs_the_running_core(cli, monkeypatch):
+    monkeypatch.setattr(session, "capture", lambda *a, **kw: pytest.fail("mic opened"))
+    for flags in (["--always"], ["--always", "--gemini"], ["--always", "--venus", "--seconds", "5"]):
+        with pytest.raises(SystemExit):
+            cli(session, *flags)
+
+
+def test_without_follow_up_talk_after_an_answer_is_ignored(always):
+    r = always
+    r.s.follow = 0
+    r.link.channel.take()
+    r.link.channel.receive(json.dumps(dict(type="done", session_id=r.turn, answer="Done.")))
+    r.whisper.feed(r.s, QUIET)
+    assert r.s.state == "IDLE"
+    r.s.detector.feed.side_effect = lambda *_, **__: False
+    for _ in range(2 * FRAMES_PER_SECOND):
+        r.whisper.feed(r.s, LOUD)
+    assert r.s.state == "IDLE" and r.s.completed == 1
+    assert json.loads(r.link.channel.take())["type"] == "reset"  # The page shows it's waiting again.
+    assert r.link.channel.take() is None

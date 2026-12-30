@@ -144,10 +144,12 @@ class Channel:
 class Link:
     """Only this worker touches the socket. Capture never waits on network I/O."""
 
-    def __init__(self, speech=None, spoken=False):
+    def __init__(self, speech=None, spoken=False, keep=False):
         self.url, self.token = credentials()
         self.speech = speech
-        self.spoken = spoken  # Ask for spoken replies. False again if Core has no voice.
+        self.wanted = spoken  # Ask for spoken replies.
+        self.spoken = spoken  # False if Core has no voice.
+        self.keep = keep  # Outlast Core restarts, and start without it.
         self.channel = None
         self.stop = Event()
         self.started = Event()
@@ -167,9 +169,10 @@ class Link:
 
     async def run(self):
         delay = 0.25
+        problem = None
         profile = {"speech": self.speech} if self.speech else {}
         if self.speech == "gemini":
-            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.spoken}
+            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.wanted}
             ready = dict(hello, type="ready")
             label = "text v1 | active transcripts to Core"
         else:
@@ -185,11 +188,13 @@ class Link:
                     await asyncio.wait_for(ws.send(json.dumps(hello)), 1)
                     raw = await asyncio.wait_for(ws.recv(), 3)
                     reply = json.loads(raw) if isinstance(raw, str) else None
-                    if self.spoken and reply == dict(ready, capabilities=["text"]):
+                    if reply == ready:
+                        self.spoken = self.wanted
+                    elif self.wanted and reply == dict(ready, capabilities=["text"]):
                         self.spoken = False
-                    elif reply != ready:
+                    else:
                         raise ValueError("incompatible ready")
-                    delay = 0.25
+                    delay, problem = 0.25, None
                     channel = Channel()
                     self.channel = channel
                     print(f"Core ready | {label}", flush=True)
@@ -202,28 +207,33 @@ class Link:
             except (OSError, WebSocketException, ValueError) as error:
                 if self.stop.is_set():
                     return
-                if self.speech:
+                if self.speech and not self.keep:
                     # A recognition trial stops on disconnect. Never replay an old turn.
                     self.error = "Speech connection failed. Check the Core profile and tunnel."
                     self.started.set()
                     return
                 if isinstance(error, InvalidStatus) and error.response.status_code in (401, 403, 404):
                     self.error = "Core rejected Voice. Check the development server and token."
-                    if not self.started.is_set():
+                    if not self.started.is_set() and not self.keep:
                         self.started.set()
                         return
-                print(f"Core disconnected ({type(error).__name__}) | retrying", flush=True)
+                    reason = self.error
+                else:
+                    reason = f"Core disconnected ({type(error).__name__})"
+                if reason != problem:  # Core can be away for hours. Say it once.
+                    print(f"{reason} | retrying", flush=True)
+                    problem = reason
                 await asyncio.sleep(random.uniform(delay / 2, delay))
                 delay = min(delay * 2, 3)
 
 
 @contextmanager
-def connected(speech=None, spoken=False):
-    link = Link(speech, spoken)
+def connected(speech=None, spoken=False, keep=False):
+    link = Link(speech, spoken, keep)
     thread = Thread(target=lambda: asyncio.run(link.run()), name="venus-core", daemon=True)
     thread.start()
     try:
-        if not link.started.wait(6) or link.channel is None:
+        if (not link.started.wait(6) or link.channel is None) and not keep:
             raise RuntimeError(link.error)
         yield link
     finally:

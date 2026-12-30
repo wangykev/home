@@ -16,6 +16,7 @@ def check(config, detector, whisper, clips):
     def notify(state, reason):
         print(f"  {state:10} {reason}", flush=True)
 
+    config["conversation"]["follow_up_seconds"] = 8  # Off by default. Exercise it here.
     session = Conversation(config, detector, whisper.submit, notify)
 
     def play(pcm):
