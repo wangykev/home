@@ -6,11 +6,12 @@ const shows = (typed, ...lines) => assert.equal(welcomeText([].concat(typed)), l
 
 test('one person', () => {
   shows('Alex', 'WELCOME ALEX');
-  shows('Jennifer', 'WELCOME', 'JENNIFER');
+  shows('Jennifer', 'WELCOME JENNIFER');
+  shows('Alexandra', 'WELCOME', 'ALEXANDRA');
   shows('Alex Smith', 'WELCOME', 'ALEX SMITH');
   shows('Christopher Montgomery', 'WELCOME', 'CHRISTOPHER', 'MONTGOMERY');
   shows('Maria Fernanda Gonzalez Rodriguez', 'WELCOME', 'MARIA RODRIGUEZ');
-  shows('Wolfeschlegelsteinhausen', 'WELCOME', 'WOLFESCHLEGELS.');
+  shows('Wolfeschlegelsteinhausen', 'WELCOME', 'WOLFESCHLEGELST.');
 });
 
 test('several people, typed together or checked in separately', () => {
@@ -19,7 +20,8 @@ test('several people, typed together or checked in separately', () => {
   shows(['Alex', 'Sam', 'alex'], 'WELCOME', 'ALEX & SAM');
   shows('Alex, Sam, Jordan', 'WELCOME', 'ALEX, SAM', '& JORDAN');
   shows('Christopher Montgomery & Alexandra Papadopoulos', 'WELCOME', 'CHRISTOPHER', '& ALEXANDRA');
-  shows('Dr. Jane Montgomery, The Papadopouloses', 'WELCOME', 'JANE', '& PAPADOPOULOS.');
+  shows('Dr. Jane Montgomery, The Papadopouloses', 'WELCOME', 'JANE', '& PAPADOPOULOSES');
+  shows('Jane, Wolfeschlegelsteinhausen', 'WELCOME', 'JANE', '& WOLFESCHLEGEL.');
 });
 
 test('too many people get a count', () => {

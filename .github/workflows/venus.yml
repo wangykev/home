@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       checksum: ${{ steps.package.outputs.checksum }}
+      voice_checksum: ${{ steps.package.outputs.voice_checksum }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     defaults:
       run:
@@ -55,6 +56,9 @@ jobs:
           file="$VERSION-linux-arm64.tar.gz"
           tar -tzf "$file"
           echo "checksum=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          voice="$VERSION-voice.tar.gz"
+          tar -tzf "$voice"
+          echo "voice_checksum=$(sha256sum "$voice" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Rehearse an update and rollback on the runner
         run: python3 -m unittest discover -s deploy -v
       - name: Pass the checked bundle to the release job
@@ -63,7 +67,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: venus-arm64-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/${{ env.VERSION }}-linux-arm64.tar.gz
+          path: |
+            ${{ runner.temp }}/${{ env.VERSION }}-linux-arm64.tar.gz
+            ${{ runner.temp }}/${{ env.VERSION }}-voice.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -87,11 +93,14 @@ jobs:
       - name: Check the archive and refuse existing tags
         env:
           EXPECTED: ${{ needs.check.outputs.checksum }}
+          EXPECTED_VOICE: ${{ needs.check.outputs.voice_checksum }}
           GH_TOKEN: ${{ github.token }}
         run: |
           file="$VERSION-linux-arm64.tar.gz"
           sha256sum "$file" > SHA256SUMS
           test "$(cut -d' ' -f1 SHA256SUMS)" = "$EXPECTED"
+          # Installed updaters expect exactly one line in SHA256SUMS, so Voice isn't in it.
+          test "$(sha256sum "$VERSION-voice.tar.gz" | cut -d' ' -f1)" = "$EXPECTED_VOICE"
           refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq '.[].ref')
           if grep -Fxq "refs/tags/$VERSION" <<< "$refs"; then
             echo "::error::Tag $VERSION already exists. Refusing to replace it."
@@ -103,17 +112,29 @@ jobs:
         with:
           subject-path: ${{ env.VERSION }}-linux-arm64.tar.gz
           create-storage-record: false
+      - name: Attest Voice separately
+        id: attest_voice
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.VERSION }}-voice.tar.gz
+          create-storage-record: false
       - name: Verify provenance and publish the checked commit
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          VOICE_BUNDLE: ${{ steps.attest_voice.outputs.bundle-path }}
         run: |
           file="$VERSION-linux-arm64.tar.gz"
-          gh attestation verify "$file" --bundle "$BUNDLE" \
-            --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/venus.yml" \
-            --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
-          gh release create "$VERSION" "$file" SHA256SUMS \
+          voice="$VERSION-voice.tar.gz"
+          verify() {
+            gh attestation verify "$1" --bundle "$2" \
+              --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/venus.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+          }
+          verify "$file" "$BUNDLE"
+          verify "$voice" "$VOICE_BUNDLE"
+          gh release create "$VERSION" "$file" "$voice" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "Venus ${VERSION#venus-}" \
             --notes "Linux ARM64 Core and Voice from $GITHUB_SHA. Verify the archive with GitHub artifact attestations before use."

@@ -25,6 +25,9 @@ ProtectControlGroups=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UMask=0077
+# For the home bar. Core finds it in STATE_DIRECTORY.
+StateDirectory=venus-core
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

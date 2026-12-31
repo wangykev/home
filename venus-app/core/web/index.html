@@ -2,29 +2,251 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Venus Core · Status</title>
-  <style>
-    body { margin: 0; background: #10161d; color: #f2f5f7; font: 1rem/1.5 system-ui, sans-serif; }
-    main { max-width: 28rem; margin: 12vh auto; padding: 1.5rem; }
-    h1 { margin: 0; font-size: 2rem; letter-spacing: -.04em; }
-    dl { margin: 2rem 0; }
-    dl div { display: flex; justify-content: space-between; padding: .85rem 0; border-bottom: 1px solid #32404c; }
-    dt { color: #b1bfcc; }
-    dd { overflow-wrap: anywhere; }
-    strong, a { color: #85e4bf; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#eceef2">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111318">
+  <title>Venus Core</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/room.js" defer></script>
+  <script src="/app.js" defer></script>
 </head>
 <body>
-  <main>
+  <noscript><p class="notice">This page needs JavaScript. Core itself is running.</p></noscript>
+
+  <header class="top">
     <h1>Venus Core</h1>
-    <dl>
-      <div><dt>Core health</dt><dd><strong>{{.Status}}</strong></dd></div>
-      <div><dt>Version</dt><dd><code>{{.Version}}</code></dd></div>
-      <div><dt>Voice</dt><dd>Offline</dd></div>
-      <div><dt>Devices</dt><dd>Mock only</dd></div>
-    </dl>
-    <a href="/health">View health JSON</a>
+    <span id="demo" class="tag" hidden>Demo</span>
+    <span id="link" class="link" role="status" hidden>Reconnecting…</span>
+    <button id="signout" class="quiet" type="button" hidden>Sign out</button>
+  </header>
+
+  <main id="gate" class="gate" hidden>
+    <form id="login" hidden>
+      <h2>Sign in</h2>
+      <label for="password">Panel password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="error" role="alert"></p>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+    <section id="setup" hidden>
+      <h2>The panel is locked</h2>
+      <p>Core needs a password before it can be opened from another device. On the computer running Core, put a password of 8 or more characters in a file and set <code>VENUS_WEB_PASSWORD_FILE</code> to its path, then restart Core.</p>
+      <p>Already did that? Check Core's log for the reason it wasn't accepted.</p>
+    </section>
+    <section id="down" hidden>
+      <h2>Can't reach Core</h2>
+      <p>It may be restarting. This page keeps trying by itself.</p>
+    </section>
   </main>
+
+  <div id="app" class="app" hidden>
+    <aside class="side" aria-label="Venus status">
+      <div class="device">
+        <svg id="ring" class="ring" viewBox="0 0 200 200" aria-hidden="true"></svg>
+      </div>
+      <div class="now">
+        <p id="state" class="state" role="status"></p>
+        <p id="state-note" class="note"></p>
+      </div>
+      <div id="mic-dock" class="mic" hidden>
+        <button id="mic" class="primary" type="button">Start talking</button>
+        <button id="skip" type="button" hidden>Skip answer</button>
+        <p id="mic-note" class="note" role="status"></p>
+      </div>
+      <button id="details" class="quiet" type="button" aria-expanded="false" aria-controls="facts">Details</button>
+      <dl id="facts" class="facts"></dl>
+    </aside>
+
+    <div class="work">
+      <ul id="timers" class="timers" aria-label="Timers and reminders" hidden></ul>
+      <p id="ringing" class="sr" role="alert"></p>
+      <div class="tabs" role="tablist" aria-label="Sections">
+        <button role="tab" id="tab-room" aria-controls="room" type="button" hidden>Room</button>
+        <button role="tab" id="tab-talk" aria-controls="talk" type="button">Talk</button>
+        <button role="tab" id="tab-home" aria-controls="home" type="button">Home</button>
+        <button role="tab" id="tab-activity" aria-controls="activity" type="button">Activity</button>
+        <button role="tab" id="tab-settings" aria-controls="settings" type="button">Settings</button>
+      </div>
+
+      <section id="room" class="panel" role="tabpanel" aria-labelledby="tab-room" tabindex="-1" hidden>
+        <div id="scene" class="scene">
+          <div id="room-board" class="flaps wide" role="img"></div>
+          <p id="room-board-note" class="error" role="status"></p>
+          <div class="things">
+            <ul id="lamps" class="lamps" aria-label="Living room lights"></ul>
+            <div id="door" class="door">
+              <div class="frame" aria-hidden="true"><div class="leaf"></div></div>
+              <span class="name">Door sensor</span>
+              <span id="door-state" class="level" role="status"></span>
+              <button id="door-move" type="button">Open the door</button>
+            </div>
+          </div>
+        </div>
+        <div id="music" class="music" role="group" aria-label="Music" hidden>
+          <div class="song">
+            <p id="music-title" class="name"></p>
+            <p id="music-note" class="note" role="status"></p>
+          </div>
+          <div class="keys">
+            <button id="music-back" type="button" data-press="back" aria-label="Previous song">Back</button>
+            <button id="music-play" class="primary" type="button">Play</button>
+            <button id="music-next" type="button" data-press="next" aria-label="Next song">Next</button>
+          </div>
+          <progress id="music-at" max="1" value="0" aria-label="How far into the song"></progress>
+          <label class="loud">Volume <input id="music-volume" type="range" min="0" max="100"></label>
+          <form id="music-form">
+            <label class="sr" for="music-want">Song, artist or kind of music</label>
+            <input id="music-want" maxlength="150" placeholder="Song, artist or kind of music" autocomplete="off">
+            <button type="submit">Play this</button>
+          </form>
+        </div>
+        <div id="tv" class="tv" role="group" aria-label="TV" hidden>
+          <div class="set">
+            <div id="tv-screen" class="glass"><span id="tv-app"></span><span id="tv-showing"></span></div>
+            <p id="tv-note" class="note" role="status"></p>
+          </div>
+          <div class="buttons">
+            <div class="keys">
+              <button id="tv-power" type="button">Turn on</button>
+              <button id="tv-play" type="button">Pause</button>
+              <button id="tv-home" type="button">Home screen</button>
+            </div>
+            <div class="keys" id="tv-apps">
+              <button type="button" data-app="YouTube">YouTube</button>
+              <button type="button" data-app="Netflix">Netflix</button>
+              <button type="button" data-app="Disney Plus">Disney+</button>
+              <button type="button" data-app="Spotify">Spotify</button>
+            </div>
+            <label class="loud">Volume <input id="tv-volume" type="range" min="0" max="100"></label>
+            <form id="tv-form">
+              <label class="sr" for="tv-want">Search YouTube</label>
+              <input id="tv-want" maxlength="150" placeholder="Search YouTube" autocomplete="off">
+              <button type="submit">Search</button>
+            </form>
+          </div>
+        </div>
+        <div id="said" class="said" aria-live="polite" hidden>
+          <p id="said-q" class="note"></p>
+          <p id="said-a"></p>
+        </div>
+        <p class="note tips">Try “turn on lights 1 and 3”, “make the lights blue”, “set light 2 to 40%”, “is the door open?”, “play some jazz”, “that’s the wrong song”, “play cat videos on YouTube”, “turn off the TV”, “remind me in 20 minutes to call mom”, “show the weather at 10”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
+      </section>
+
+      <section id="talk" class="panel talk" role="tabpanel" aria-labelledby="tab-talk" tabindex="-1">
+        <div id="log" class="log" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <label class="sr" for="question">Ask Venus</label>
+          <textarea id="question" rows="1" placeholder="Type a question" enterkeyhint="send"></textarea>
+          <button id="send" class="primary" type="submit">Ask</button>
+          <button id="stop" class="primary" type="button" hidden>Stop</button>
+        </form>
+        <div class="under">
+          <span id="memory"></span>
+          <span id="count" class="error"></span>
+          <label class="check" id="speak-wrap" hidden><input id="speak" type="checkbox"> Read answers aloud</label>
+          <button id="clear" class="quiet" type="button" title="Clears it for everyone. The board stays as it is." hidden>Clear conversation</button>
+        </div>
+      </section>
+
+      <section id="home" class="panel" role="tabpanel" aria-labelledby="tab-home" tabindex="-1" hidden>
+        <div id="board-off" class="lead" hidden>
+          <h2>The board isn’t connected yet</h2>
+          <p>Venus reaches the split-flap board through Home Assistant. Set <code>VENUS_HOME_URL</code> and <code>VENUS_HOME_TOKEN_FILE</code>, then restart Core. The README has the steps.</p>
+        </div>
+        <div id="board-on" hidden>
+          <h2>Split-flap board</h2>
+          <p id="board-state" class="note" role="status"></p>
+          <div id="board" class="flaps wide" role="img"></div>
+          <form id="board-form" class="board-form">
+            <label for="board-text">Message</label>
+            <textarea id="board-text" rows="2" maxlength="300" placeholder="Dinner at 7"></textarea>
+            <div class="board-row">
+              <label for="board-time">Keep it up</label>
+              <select id="board-time">
+                <option value="10">for 10 minutes</option>
+                <option value="30">for 30 minutes</option>
+                <option value="60">for 1 hour</option>
+                <option value="240">for 4 hours</option>
+                <option value="0">until something replaces it</option>
+              </select>
+              <button id="board-send" class="primary" type="submit" disabled>Put on the board</button>
+            </div>
+          </form>
+          <p id="board-note" class="note" role="status"></p>
+          <div class="board-row">
+            <button type="button" data-do="app" data-text="time">Show the time</button>
+            <button type="button" data-do="app" data-text="weather">Show the weather</button>
+            <button type="button" id="board-down" data-do="takedown" hidden>Take down message</button>
+            <button type="button" id="board-clear" data-do="clear">Clear the board</button>
+          </div>
+        </div>
+        <div id="lights-on" hidden>
+          <h2 class="gap">Lights</h2>
+          <p id="lights-note" class="note" role="status"></p>
+          <ul id="lights" class="lights"></ul>
+        </div>
+        <h2 class="gap">Bar</h2>
+        <p id="bar-note" class="note" role="status"></p>
+        <div class="bar">
+          <form data-do="alcohol">
+            <h3>Alcohol</h3>
+            <p class="note">Stays until it runs out.</p>
+            <ul></ul>
+            <label class="sr" for="bar-alcohol">Add alcohol</label>
+            <input id="bar-alcohol" maxlength="200" placeholder="Vodka, triple sec" autocomplete="off">
+            <button type="submit">Add</button>
+          </form>
+          <form data-do="mixers">
+            <h3>Tonight’s mixers</h3>
+            <p class="note">Start empty every day.</p>
+            <ul></ul>
+            <label class="sr" for="bar-mixers">Add mixers</label>
+            <input id="bar-mixers" maxlength="200" placeholder="Lime juice, soda water" autocomplete="off">
+            <button type="submit">Add</button>
+          </form>
+        </div>
+        <details id="bar-list" class="full" hidden><summary></summary><div></div></details>
+        <h2 class="gap">Where replies go</h2>
+        <p class="lead">These words put a reply on the board. Everything else is spoken, or shown in Talk when you type it.</p>
+        <dl class="says">
+          <div><dt>Show, display, pull up</dt><dd>“Show me the weather”</dd></div>
+          <div><dt>Put, post, write, stick, pin, send or leave … on the board</dt><dd>“Put goodnight on the board for an hour”</dd></div>
+          <div><dt>… on the board</dt><dd>“Weather tomorrow, on the board”</dd></div>
+          <div><dt>Show me that</dt><dd>Shows the last answer</dd></div>
+          <div><dt>Show and tell me</dt><dd>Does both</dd></div>
+          <div><dt>Turn on, turn off, set, dim</dt><dd>“Turn off the bedroom light”. Hints like “it’s dark in here” work too</dd></div>
+          <div><dt>Show me the ingredients, the next step, the timer</dt><dd>While you cook or build something. “Next page” turns a long list</dd></div>
+          <div><dt>Show me my alcohol, the mixers, the shopping list</dt><dd>What’s in your bar, or what to buy for a party</dd></div>
+          <div><dt>Play, pause, next song, turn it up</dt><dd>“Play Yellow by Coldplay”. Other questions leave the music on. “Show me what’s playing” puts the song on the board. Say “wrong song” and Venus corrects it, or asks which of a few you meant</dd></div>
+          <div><dt>Turn on the TV, open Netflix, play … on YouTube</dt><dd>“Turn it down” is for whichever of the TV and the music you used last</dd></div>
+          <div><dt>Remind me at 9:30, in 20 minutes, every weekday at 8</dt><dd>Venus says it out loud and puts it on the board. “Show the weather at 10” and “turn off the lights at 11” wait for their time too</dd></div>
+          <div><dt>Take that down, clear the board</dt><dd>Removes Venus’s message, or blanks everything</dd></div>
+        </dl>
+      </section>
+
+      <section id="activity" class="panel" role="tabpanel" aria-labelledby="tab-activity" tabindex="-1" hidden>
+        <p class="lead">What Core has done since it last started. Questions and answers are never listed here.</p>
+        <ol id="events" class="events"></ol>
+      </section>
+
+      <section id="settings" class="panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="-1" hidden>
+        <p id="settings-off" class="lead" hidden></p>
+        <form id="settings-form" hidden>
+          <p class="lead">These take effect the next time Voice starts.</p>
+          <div id="fields"></div>
+          <div id="savebar" class="savebar">
+            <button id="save" class="primary" type="submit">Save settings</button>
+            <button id="discard" type="button">Discard changes</button>
+            <button id="defaults" class="quiet" type="button">Use defaults</button>
+            <span id="save-note" role="status"></span>
+          </div>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <footer class="foot">Version <code>{{.Version}}</code> · <a href="/health">Health check</a></footer>
 </body>
 </html>

@@ -1,0 +1,3 @@
+# Voices stay on this machine. Models come from get_models.py.
+/recordings/
+/models/

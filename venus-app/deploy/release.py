@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,11 @@ import tarfile
 APP = Path(__file__).resolve().parents[1]
 VOICE = ("voice/main.py", "voice/pyproject.toml", "voice/uv.lock")
 FILES = ("venus-core", *VOICE)
+# The working Voice is a separate download. Installed updaters refuse a Core
+# archive with files they don't know.
+LISTEN = (*VOICE, *(f"voice/{name}" for name in (
+    "session.py", "core_link.py", "meter.py", "playback.py", "ring.py", "voice_config.py", "wake.py",
+    "voice.example.yaml", "benchmark/handsfree.py", "benchmark/score.py", "benchmark/tune.py")))
 
 
 def digest(path):
@@ -93,6 +99,23 @@ def package(directory, version):
     return archive
 
 
+def package_voice(directory, version, commit):
+    archive = directory / f"{version}-voice.tar.gz"
+    sources = {name: APP / name for name in LISTEN}
+    sources["voice/update.py"] = APP / "deploy/voice_update.py"
+    contents = {"manifest.json": json.dumps({"version": version, "commit": commit}).encode()}
+    for name, source in sources.items():
+        if source.resolve() != source:
+            raise ValueError(f"refusing symlink: {name}")
+        contents[name] = source.read_bytes()
+    with tarfile.open(archive, "x:gz", format=tarfile.USTAR_FORMAT) as tar:
+        for name, data in contents.items():
+            member = tarfile.TarInfo(name)
+            member.size, member.mode = len(data), 0o644
+            tar.addfile(member, io.BytesIO(data))
+    return archive
+
+
 def release_version(value):
     if not re.fullmatch(r"venus-v[0-9]+\.[0-9]+\.[0-9]+", value):
         raise argparse.ArgumentTypeError("expected venus-vMAJOR.MINOR.PATCH")
@@ -104,8 +127,8 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--version", type=release_version, help="also create a tagged archive")
     args = parser.parse_args()
-    if subprocess.check_output(["git", "status", "--porcelain", "--", "core", "voice"], cwd=APP):
-        parser.error("Core or Voice has local changes. Use a clean revision for a versioned bundle.")
+    if subprocess.check_output(["git", "status", "--porcelain", "--", "core", "voice", "deploy"], cwd=APP):
+        parser.error("Core, Voice or deploy has local changes. Use a clean revision for a versioned bundle.")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=APP, text=True).strip()
     dest = args.directory
     version = args.version or commit
@@ -114,5 +137,5 @@ if __name__ == "__main__":
     verify(dest, pin, commit, version, "linux-arm64")
     print(f"Verified {dest} at {commit}\nManifest SHA-256 {pin}")
     if args.version:
-        archive = package(dest, version)
-        print(f"{digest(archive)}  {archive.name}")
+        for archive in (package(dest, version), package_voice(dest.parent, version, commit)):
+            print(f"{digest(archive)}  {archive.name}")
