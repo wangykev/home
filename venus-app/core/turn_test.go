@@ -26,6 +26,28 @@ func TestTrailing(t *testing.T) {
 	}
 }
 
+func TestStranded(t *testing.T) {
+	for text, want := range map[string]int{
+		"Who are you talking to?": 0, "Hey Venus, who are you talking to?": 0, "What is that for?": 0, "What's this made of?": 0, "What is the table made of?": 0, "Where are you from?": 0,
+		"What is that song about?": 0, "What's the movie about?": 0, "Who did you go with?": 0, "What are you thinking about?": 0, "What are you listening to?": 0, "Who is it from?": 0,
+		"What is the capital of": waitShort, "Who is the president of": waitShort, "Set a timer for": waitShort, "What is the recipe for": waitShort, "What's the best recipe for": waitShort,
+		"What do I need to": waitShort, "What happened to": waitShort, "What is the best way to": waitShort, "What do you know about": waitShort, "What goes well with": waitShort,
+		"How far is it from": waitShort, "Where is the nearest": 0, "What is the answer to": waitShort, "Remind me about": waitShort, "Who is going to": waitShort,
+	} {
+		if got := trailing(text); got != want {
+			t.Errorf("%q = %d", text, got)
+		}
+	}
+	for _, c := range []struct {
+		answer, text string
+		want         int
+	}{{"Which town are you in?", "Paris.", 0}, {"The lights are on.", "Paris.", waitLong}, {"Which town?", "Venus", waitLong}, {"How long?", "Um", waitLong}, {"How long?", "For the...", waitLong}} {
+		if got := replies(c.answer, c.text); got != c.want {
+			t.Errorf("%q after %q = %d", c.text, c.answer, got)
+		}
+	}
+}
+
 // TestTurnHelper is the other process in TestTurnJudge.
 func TestTurnHelper(t *testing.T) {
 	mode := os.Getenv("VENUS_TURN_HELPER")

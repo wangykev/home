@@ -96,6 +96,9 @@ function browserSpeech(text, gen) {
 const mic = { on: false, opening: false, state: 'idle', note: '', stream: null, ctx: null };
 const turnBuffer = { floor: .004 };
 
+// soon gives up on something that should take a moment.
+const soon = p => Promise.race([p, later(8000).then(() => { throw new Error('The microphone didn’t start. Press Start talking again, or reload the page.'); })]);
+
 async function openMic() {
   mic.opening = true; mic.note = '';
   renderMic();
@@ -104,12 +107,12 @@ async function openMic() {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser can’t use a microphone here. Open the page on localhost.');
     mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     mic.ctx = new AudioContext({ sampleRate: RATE });
-    await mic.ctx.audioWorklet.addModule('/mic.js');
+    await soon(mic.ctx.audioWorklet.addModule('/mic.js'));
     const node = new AudioWorkletNode(mic.ctx, 'venus-mic', { numberOfOutputs: 0 });
     node.port.onmessage = e => hearFrame(e.data);
     mic.ctx.createMediaStreamSource(mic.stream).connect(node);
     mic.stream.getAudioTracks()[0].onended = () => closeMic('The microphone was disconnected.');
-    await mic.ctx.resume();
+    await soon(mic.ctx.resume());
     resetTurn();
     mic.on = true;
   } catch (err) {
@@ -200,7 +203,7 @@ function judge(frames) {
     sendAudio('/api/hear', joined(frames), p.stop.signal).then(d => { p.text = d.text; p.wait = d.wait; }, err => {
       if (err.name === 'AbortError') return;
       p.text = '';
-      p.error = err instanceof TypeError ? 'Can’t reach Core. Check that it’s running.' : err.message;
+      p.error = err instanceof TypeError || err.name === 'TimeoutError' ? 'Can’t reach Core. Check that it’s running.' : err.message;
     });
   };
   if (app.ears_local) p.hear();
@@ -208,7 +211,8 @@ function judge(frames) {
 }
 
 async function sendAudio(path, audio, signal) {
-  const res = await fetch(path, { method: 'POST', signal, headers: { 'Content-Type': 'audio/L16' }, body: audio });
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(path === '/api/turn' ? 3000 : 35000)]);
+  const res = await fetch(path, { method: 'POST', signal: limit, headers: { 'Content-Type': 'audio/L16' }, body: audio });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'That wasn’t understood. Try again.');
   return data;

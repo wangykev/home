@@ -169,10 +169,55 @@ func called(w words) bool {
 	return greets && w[1].key != "there" && w[1].key != "thanks"
 }
 
+var (
+	asksFor     = set("who", "whos", "what", "whats", "where", "wheres", "which", "whose")
+	articles    = set("the", "a", "an")
+	beforeOf    = set("made", "thinking", "afraid", "scared", "proud", "tired", "full", "composed", "capable", "built")
+	beforeAbout = set("know", "think", "say", "said", "tell", "feel", "happened", "news", "what", "facts") // "What do you know about" needs more.
+	beforeTo    = set("going", "trying", "need", "want", "have", "used", "able", "supposed", "happened", "happening", "according", "close", "similar", "equal", "next", "way", "like", "got")
+)
+
+// stranded spots a whole question that ends in a small word because it began
+// with what that word is about: "who are you talking to" and "what is that for",
+// but not "what is the capital of" or "what is the recipe for".
+func stranded(w words) bool {
+	n := len(w)
+	if n < 3 || !asksFor[w[0].key] {
+		return false
+	}
+	before, named := w[n-2].key, false // named is for "the recipe" and "the best recipe".
+	for _, x := range w[max(n-4, 1) : n-1] {
+		named = named || articles[x.key]
+	}
+	person := strings.HasPrefix(w[0].key, "who")
+	switch w[n-1].key {
+	case "of":
+		return beforeOf[before]
+	case "about":
+		return !beforeAbout[before]
+	case "for", "from":
+		return !named
+	case "with":
+		return person && !named
+	case "to":
+		return !named && !beforeTo[before] && (person || strings.HasSuffix(before, "ing"))
+	}
+	return false
+}
+
 const (
 	waitLong  = 3000 // Clearly the start of something.
-	waitShort = 2000 // "Set a timer for", but also "what is that for".
+	waitShort = 2000 // Probably, such as "set a timer for".
 )
+
+// replies is trailing for something said right after answer. "Paris" is whole
+// when Venus has just asked which town.
+func replies(answer, text string) int {
+	if w := split(text); len(w) == 1 && strings.HasSuffix(strings.TrimSpace(answer), "?") && !openWords[w[0].key] && !openEnds[w[0].key] && w[0].key != "venus" {
+		return 0
+	}
+	return trailing(text)
+}
 
 // trailing is how much silence the words so far deserve before they count as
 // finished, in ms, or 0 if they don't need more after them.
@@ -194,7 +239,7 @@ func trailing(text string) int {
 	case openEnds[rest.keys()], openEnds[w.keys()],
 		w.closes(phrases("wanted to ask", "want to ask", "going to ask", "was wondering", "wanted to know", "want to know")) > 0:
 		return waitLong
-	case openWords[w[len(w)-1].key]:
+	case openWords[w[len(w)-1].key] && !stranded(rest):
 		return waitShort
 	}
 	return 0

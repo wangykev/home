@@ -39,7 +39,8 @@ let preview = null;   // A ring color being edited.
 async function call(method, path, body, signal, early) {
   let res;
   try {
-    res = await fetch(path, { method, signal, headers: { 'Content-Type': 'application/json' },
+    // A request can hang forever when the network changes under the browser.
+    res = await fetch(path, { method, signal: signal || AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body) });
   } catch (err) {
     if (err.name === 'AbortError') throw err;

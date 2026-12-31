@@ -384,7 +384,11 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 		fail(w, http.StatusBadGateway, explain(err))
 		return
 	}
-	send(w, http.StatusOK, map[string]any{"text": heard(text), "wait": trailing(heard(text))})
+	p.chat.mu.Lock()
+	last := p.chat.lastText
+	p.chat.mu.Unlock()
+	text = heard(text)
+	send(w, http.StatusOK, map[string]any{"text": text, "wait": replies(last, text)})
 }
 
 // sayAloud streams one reply as 16 kHz mono S16_LE.
