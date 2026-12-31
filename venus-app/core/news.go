@@ -25,7 +25,7 @@ const (
 	newsAge    = 30 * time.Hour
 	feedItems  = 10
 	maxStories = 6
-	newsStyle  = "If they want the news, headlines or a rundown in general, or for one of these topics, reply only with NEWS: and TOP, WORLD, US, BUSINESS, TECH or SPORTS. "
+	newsStyle  = "If they want the news, headlines or a rundown in general, or for one of these topics, reply only with NEWS: and TOP, WORLD, US, BUSINESS, TECH or SPORTS. Not for news about one company, person, team or event. "
 	newsWriter = "You are Venus, a voice assistant giving a spoken news rundown. It is now %s. You get today's articles from several newsrooms, numbered. " +
 		"Choose the %s most important stories%s. Judge importance by how many newsrooms cover a story, how many people it affects, and how new it is. " +
 		"Leave out opinion, shopping, celebrity and soft features unless there is little else. Merge articles about the same story, and never give one story twice. Each line is about one story only: never join two different ones. " +

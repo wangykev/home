@@ -1,7 +1,8 @@
 # Faster end of turn · Trial
 
 Compares today's 700 ms silence timer with Silero VAD plus Smart Turn on
-the same audio. Live Voice doesn't use this yet. The steps below run on a laptop
+the same audio. The [virtual home](../../README.md#virtual-home) uses Smart Turn
+through `serve.py`. Live Voice doesn't use this yet. The steps below run on a laptop
 without a Pi, ReSpeaker or Core. For the Pi, follow the
 [Pi test](../../docs/turn-test.md).
 

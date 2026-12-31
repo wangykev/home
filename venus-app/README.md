@@ -37,6 +37,53 @@ Unset or empty `VENUS_LISTEN_ADDR` uses `127.0.0.1:18100`. Keep it on loopback. 
 (cd core && VENUS_LISTEN_ADDR=127.0.0.1:18101 go run -ldflags '-X main.version=m1' .)
 ```
 
+## Virtual home
+
+Talk to the real Venus without any hardware. This computer's microphone and
+speaker work through the browser. The split-flap board, four living room
+lights and the door sensor are pretend, on the page's **Room** tab.
+
+```sh
+bash voice/get-whisper.sh
+bash voice/get-voice.sh
+bash voice/get-turn.sh
+cd core
+go run . --virtual
+```
+
+Open <http://127.0.0.1:18100/> in Chrome or Edge and press **Start talking**.
+Every sentence is a request until you press **Stop listening**, without
+“Hey Venus”. You can stop to think in the middle of one.
+Venus doesn't listen while it thinks or talks. Press Esc to skip
+an answer.
+
+- [Which words use the board](#split-flap-board) is the same as at home.
+- Lights that can change color take white, red, orange, yellow, green, blue,
+  purple, pink and turquoise by voice, the ones Home Assistant's sentences know.
+  Other colors become the nearest of these. The page can pick any color.
+- Clicking a light or the door is like using the switch or moving the door.
+  Venus can say whether the door is open, but a sensor can't open it.
+- Whisper turns speech into text on this computer. It needs `whisper-cli` on
+  the PATH (`scoop install whisper-cpp` on Windows, `brew install whisper-cpp`
+  on a Mac). `VENUS_WHISPER_MODEL` picks another model. Without Whisper,
+  recordings go to Gemini and each one uses a request from its daily limit.
+- Keys come from `gemini.key`, `gemini2.key`, `gemini-search.key`, `elevenlabs.key` and
+  `elevenlabs2.key` in `~/.venus`, unless the variables below are set. Setting
+  one to nothing turns it off. Without Gemini, only device and simple board commands work.
+- [Smart Turn](voice/turn/README.md) hears whether a sentence sounds finished.
+  Then 0.4 seconds of silence ends it, otherwise 2 to 3 seconds. Words that need
+  more after them, such as “set a timer for”, also make Venus wait. Talking again
+  before then carries on the same sentence. It needs Python 3.11 or newer.
+  Without it, 0.8 seconds of silence ends most sentences.
+- Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
+  a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
+  of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is
+  downloaded the first time. `VENUS_SPEECH=elevenlabs` uses ElevenLabs instead.
+  With neither, the browser's own voice reads answers. The model and voices are
+  by Kyutai, licensed CC BY 4.0. Voices from other sets can have other licenses.
+- The room resets when Core stops. Welcoming guests at the door is a Home
+  Assistant automation, so it doesn't run here.
+
 ## Web panel
 
 Try everything with invented answers and a pretend microphone. No key, Pi or
@@ -70,6 +117,7 @@ behind a message on the board.
 | Variable | Purpose |
 | --- | --- |
 | `VENUS_GEMINI_KEY_FILE` | File with the Gemini key. Without it, Talk is off |
+| `VENUS_GEMINI_BACKUP_KEY_FILE` | Optional file with a second Gemini key, used when Google refuses the first. Limits are per Google project, so it needs its own |
 | `VENUS_SEARCH_KEY_FILE` | File with a second, paid Gemini key for [live answers](#live-answers). Without it, only prices and standings are live |
 | `VENUS_PLACE` | Optional town, such as `Springfield, Ohio`, for local questions |
 | `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
@@ -614,7 +662,8 @@ Free-tier prompts and replies may be reviewed. Use non-sensitive examples
 and tell everyone within earshot when the trial is running. Whisper and the
 wake detector run on the Pi. In Gemini mode, Core sends the completed
 transcript, instructions and up to four recent question/answer pairs to
-`gemini-3.5-flash-lite` over HTTPS. The terminal displays transcripts and
+`gemini-3.1-flash-lite` over HTTPS, or to `gemini-3.5-flash-lite` when that is
+slow or refuses. The terminal displays transcripts and
 replies. Audio stays on the Pi. Terminal scrollback can retain text.
 
 ### Stage from the Mac

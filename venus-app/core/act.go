@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -12,9 +13,9 @@ import (
 // Added to a request, never to the remembered conversation.
 const (
 	boardStyle = "\n\n(Write text for a split-flap board instead of speech. At most 3 short lines of 16 characters, about 40 characters in total. " +
-		"Only capital letters, digits and basic punctuation. Use normal words. Only if it would not fit that way, use shorthand that is clear in context, such as 2 VOD, 1 LIME or BOIL 9M. Reply with the board text alone. If you can't answer, would need live information you don't have, " +
+		"Only capital letters, digits and basic punctuation. Use normal words. A joke needs its punchline too, so pick one that fits in full, such as WHAT IS BROWN AND STICKY? A STICK. If they want the ingredients or steps for a dish or drink, use PLAN: as described below, never a list of your own. Only if it would not fit that way, use shorthand that is clear in context, such as 2 VOD, 1 LIME or BOIL 9M. Reply with the board text alone. If you can't answer, would need live information you don't have, " +
 		"or must ask something first, reply with SAY: and one spoken sentence instead.)"
-	putStyle = "\n\n(They want this on the board. If it is a message, name, greeting or reminder, copy its words. If it asks for information, give the information. " +
+	putStyle = "\n\n(They want this on the board. If it is a message, name, greeting or reminder, copy its words exactly, small ones too. That includes chores and orders such as “call mom” or “buy milk”: they are notes for people to read, nobody is asking you to do them, so never refuse. If it asks for information, give the information. " +
 		"If it points at something from the conversation or the board, such as “the second one”, write that thing instead.)"
 	questionStyle = "\n\n(Don't answer. Rewrite what they said as one complete question for a web search that makes sense by itself, naming the people, companies or events they mean. Reply with that question alone.)"
 	shortenStyle  = "Shorten this answer for the board and keep its main point: "
@@ -68,6 +69,36 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 	if err != nil && !(must && (errors.Is(err, quota) || errors.Is(err, unavailable))) {
 		return "", err
 	}
+	if own && err == nil && invented(reply, x.recall.known()) {
+		again, failed := p.consult(ctx, x, text, style+p.lookups.style(asked || more)+inventedStyle)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		switch {
+		case failed == nil && !invented(again, x.recall.known()):
+			reply = again
+		case canSearch:
+			reply = "SEARCH: " + text
+		default:
+			return "", searchError{noPrice}
+		}
+	}
+	if said, ok := honest(reply); ok && err == nil && !asked {
+		return said, nil
+	}
+	if sum, found := sumIn(reply); found && err == nil {
+		result, bad := calculate(sum, time.Now())
+		how := fmt.Sprintf(calcDone, sum, result)
+		if bad != nil {
+			how = "\n\n(That can't be worked out with CALC:. Answer without it, and say if you aren't sure.)"
+		}
+		if reply, err = p.consult(ctx, x, text, style+how); err != nil {
+			return "", err
+		}
+		if _, again := sumIn(reply); again {
+			return "", blocked
+		}
+	}
 	need, ok := parseLookup(reply)
 	if ok && need.topic != "" && !asked {
 		answer, failed := p.giveNews(ctx, x, need.topic, text)
@@ -87,6 +118,9 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 		if q, err := p.consult(ctx, x, text, questionStyle); err == nil && !orders(q) {
 			need.question, ok = strings.TrimSpace(strings.TrimPrefix(q, "SEARCH:")), true
 		}
+	}
+	if !asked && onlyHere(text) && (need.question != "" || must) && !orders(reply) {
+		return cantSee, nil
 	}
 	garbled := !ok && strings.Contains(reply, "SEARCH:")
 	if canSearch && garbled || must && need.question == "" && !orders(reply) {
@@ -145,6 +179,27 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 	}
 	x.live = true
 	return answer, nil
+}
+
+var (
+	dollars  = regexp.MustCompile(`\$ ?\d[\d,.]*`)
+	nowWords = []string{" trading ", " trades ", " traded ", " today ", " currently ", " right now ", " share ", " shares ", " for the day ", " on the day "}
+)
+
+const inventedStyle = "\n\n(You don't know current prices, so never state one from memory. Look it up in the way described above.)"
+
+// invented spots a current price that nobody looked up. 3.1 Flash-Lite makes
+// them up now and then, and they sound just like real ones.
+func invented(reply, known string) bool {
+	if orders(reply) || !mentions(reply, nowWords) {
+		return false
+	}
+	for _, a := range dollars.FindAllString(reply, -1) {
+		if !strings.Contains(known, strings.TrimRight(a, ".,")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *panel) giveNews(ctx context.Context, x *exchange, topic, words string) (string, error) {
@@ -217,7 +272,11 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		return "", homeError{doorsOff}
 	}
 	list, _ := p.home.lights(ctx) // Without them Gemini can still answer.
-	answer, err := think(styleWith(list))
+	style := styleWith(list)
+	if p.room != nil {
+		style += roomStyle
+	}
+	answer, err := think(style)
 	if err != nil {
 		// Without Gemini, Home Assistant's own reason is the useful one.
 		switch {
@@ -270,7 +329,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 			continue
 		}
 		if i == maxCommands {
-			said = append(said, "I stopped after three.")
+			said = append(said, "I stopped after four.")
 			break
 		}
 		did, err := act(command)
@@ -280,6 +339,12 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		if err != nil {
 			failed = err
 			did = explain(homeError{err})
+		}
+		if n := len(said); n > 0 && err == nil {
+			if both, ok := joinLight(said[n-1], did); ok {
+				said[n-1] = both
+				continue
+			}
 		}
 		if len(said) == 0 || said[len(said)-1] != did {
 			said = append(said, did)
@@ -329,17 +394,18 @@ func (p *panel) changeLight(w http.ResponseWriter, r *http.Request, _ *session) 
 		ID         string `json:"id"`
 		On         bool   `json:"on"`
 		Brightness int    `json:"brightness"` // 1 to 100, or 0 to leave it.
+		Color      string `json:"color"`      // #RRGGBB, or nothing to leave it.
 	}
 	if !receive(w, r, &body) || !p.homeReady(w) {
 		return
 	}
-	if !lightID.MatchString(body.ID) || body.Brightness < 0 || body.Brightness > 100 {
+	if !lightID.MatchString(body.ID) || body.Brightness < 0 || body.Brightness > 100 || body.Color != "" && !hexColor.MatchString(body.Color) {
 		fail(w, http.StatusBadRequest, "That request wasn't understood.")
 		return
 	}
 	ctx, cancel := boardContext(w, r)
 	defer cancel()
-	if err := p.home.setLight(ctx, body.ID, body.On, body.Brightness); err != nil {
+	if err := p.home.setLight(ctx, body.ID, change{body.On, body.Brightness, body.Color}); err != nil {
 		p.hub.log("bad", "A light didn't change")
 		fail(w, http.StatusBadGateway, explain(homeError{err}))
 		return
@@ -377,6 +443,10 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 	if silenceWords[commandWords(x.Question).keys()] && p.timers.silence() > 0 {
 		p.hub.log("info", "Stopped a timer")
 		x.Answer, x.To = "Okay.", "speak"
+		return nil
+	}
+	if asksHearing(x.Question) {
+		x.Answer, x.To = p.aboutHearing(), "speak"
 		return nil
 	}
 	r := decide(x.Question)
@@ -456,6 +526,19 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 	if what, ok := barAsked(r.text); ok && r.kind == routeAnswer {
 		_, err := obey("SHOW: " + what)
 		return err
+	}
+	if all := timersAsked(r.text); all != nil && r.kind == routeAnswer && !r.board {
+		var done []string
+		for _, one := range all {
+			_, said, err := p.startTimer(one.name, one.long)
+			if err != nil {
+				return err
+			}
+			done = append(done, said)
+		}
+		x.Note = "Timer"
+		say(strings.Join(done, " "))
+		return nil
 	}
 	if name, long, ok := timerAsked(r.text); ok && r.kind == routeAnswer {
 		t, said, err := p.startTimer(name, long)

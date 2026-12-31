@@ -17,7 +17,10 @@ import (
 // The recognizer sees one completed utterance. It knows nothing about wake models.
 type transcriber func(context.Context, []byte) (string, error)
 
-func localWhisper(model string) transcriber {
+func localWhisper(model string) transcriber { return whisperWith(model, nil) }
+
+// whisperWith adds flags that can depend on the recording.
+func whisperWith(model string, extra func(pcm []byte) []string) transcriber {
 	if model == "" {
 		return nil
 	}
@@ -32,9 +35,19 @@ func localWhisper(model string) transcriber {
 			// An unused output base keeps stdin ("-") from suppressing stdout
 			// in whisper.cpp 1.9. No file output format is selected.
 			args := []string{"-m", model, "-l", "en", "-np", "-nt", "-of", os.DevNull, "-f", "-"}
+			if extra != nil {
+				args = append(args, extra(pcm)...)
+			}
 			cmd := exec.CommandContext(ctx, path, append(args, flags...)...)
 			cmd.Stdin = bytes.NewReader(audio)
-			return cmd.Output()
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			if err := cmd.Start(); err != nil {
+				return nil, err
+			}
+			fullSpeed(cmd.Process)
+			err := cmd.Wait()
+			return out.Bytes(), err
 		}
 		// Allow Mac acceleration. A failed local launch can fall back to CPU
 		// within the same deadline, without reopening the mic or resending audio.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -106,6 +107,18 @@ func main() {
 		} else {
 			log.Print("Demo mode. Answers and voice activity are made up.")
 		}
+	} else if len(os.Args) == 2 && os.Args[1] == "--virtual" {
+		p = virtualPanel()
+		if v, ok := p.mouth.(*pocketSpeech); ok {
+			stop := make(chan os.Signal, 1)
+			signal.Notify(stop, os.Interrupt, syscall.SIGTERM) // Windows sends the second when the window closes.
+			go func() {
+				<-stop
+				v.stop()
+				os.Exit(0)
+			}()
+		}
+		log.Printf("Virtual home. The board, lights and door are pretend. Open http://%s", listenAddr())
 	} else {
 		p = panelFromEnv()
 	}

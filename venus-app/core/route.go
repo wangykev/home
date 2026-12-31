@@ -60,8 +60,10 @@ var (
 	weatherApp = set("weather", "forecast", "weather forecast", "weather today", "weather tomorrow", "weather outside",
 		"weather right now", "weather now", "weather like", "weather like today", "weather for today", "weather for tomorrow",
 		"weather this week", "temperature", "temperature outside", "forecast for today", "forecast for tomorrow")
-	reading = set("what", "whats", "what is", "whats currently", "what is currently", "whats up", "what was", "what does it say",
+	reading = set("what", "whats", "what is", "whats currently", "what is currently", "whats up", "whats written", "what is written", "what was", "what does it say",
 		"is there anything", "is anything", "is there something", "what did you put", "what do we have", "what do you have")
+	readBoard = set("what does the board say", "what does my board say", "what does the board say now", "what does the board say right now", "what is the board saying",
+		"whats the board saying", "what is the board showing", "whats the board showing", "read the board", "read me the board", "read the board to me", "read out the board")
 	// "How many letters fit on the board" asks about the board.
 	aboutBoard = phrases("how", "why", "is", "are", "was", "did", "does", "do", "what did", "what do", "when did", "who put", "who wrote")
 	literal    = phrases("saying", "that says", "which says", "to say", "that reads")
@@ -345,7 +347,7 @@ func decide(text string) route {
 		asked = asked[n:]
 		asked = asked[asked.opens(audience):]
 	}
-	if onBoard && reading[asked.keys()] {
+	if onBoard && reading[asked.keys()] || readBoard[k] {
 		return route{kind: routeRead, speak: true}
 	}
 
