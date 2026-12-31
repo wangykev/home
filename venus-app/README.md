@@ -63,6 +63,21 @@ an answer.
   Other colors become the nearest of these. The page can pick any color.
 - Clicking a light or the door is like using the switch or moving the door.
   Venus can say whether the door is open, but a sensor can't open it.
+- “Play Yellow by Coldplay”, “pause”, “next song”, “turn it up” and “what song is
+  this?” control the music. It stops only when someone asks for that, so other
+  questions leave it on, and it gets quieter while you or Venus talk. Without
+  Spotify the player is pretend, and plays a made-up tune under any name.
+- For real music, run `bash voice/get-spotify.sh`, which downloads
+  [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own
+  player. It needs Premium. Save its [API key](https://developer.spotify.com/dashboard/soloist)
+  in `~/.venus/soloist.key`. To look songs up, create an app in the
+  [dashboard](https://developer.spotify.com/dashboard) for the Web API and save its
+  client ID and secret in `spotify.id` and `spotify.secret` beside it. Any redirect
+  address works, such as `http://127.0.0.1:18100/unused`, because nobody signs in
+  there. Restart Core, then pick “Venus” in the Spotify app's list of devices once.
+  `VENUS_COUNTRY` is `US` unless set. Each Soloist build works for 90 days.
+  Song titles are part of the conversation, which goes to Gemini. Spotify's
+  policy doesn't allow voice control without its permission.
 - Whisper turns speech into text on this computer. It needs `whisper-cli` on
   the PATH (`scoop install whisper-cpp` on Windows, `brew install whisper-cpp`
   on a Mac). `VENUS_WHISPER_MODEL` picks another model. Without Whisper,

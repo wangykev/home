@@ -485,6 +485,9 @@ func useKeyFiles(folder string) {
 		"VENUS_GEMINI_BACKUP_KEY_FILE":     "gemini2.key",
 		"VENUS_SEARCH_KEY_FILE":            "gemini-search.key",
 		"VENUS_ELEVENLABS_KEY_FILE":        "elevenlabs.key",
+		"VENUS_SOLOIST_KEY_FILE":           "soloist.key",
+		"VENUS_SPOTIFY_ID_FILE":            "spotify.id",
+		"VENUS_SPOTIFY_SECRET_FILE":        "spotify.secret",
 		"VENUS_ELEVENLABS_BACKUP_KEY_FILE": "elevenlabs2.key",
 	} {
 		file := filepath.Join(folder, name)
@@ -506,12 +509,18 @@ func virtualVoice(folder, choice string, paid speechSynthesizer) (voice speechSy
 }
 
 func virtualPanel() *panel {
+	keyFolder := ""
 	if home, err := os.UserHomeDir(); err == nil {
-		useKeyFiles(filepath.Join(home, ".venus"))
+		keyFolder = filepath.Join(home, ".venus")
+		useKeyFiles(keyFolder)
 	}
 	room := newVirtualHome()
-	c := panelConfig{dataDir: os.Getenv("VENUS_DATA_DIR"), wall: &demoWall{}, home: room, room: room,
+	c := panelConfig{dataDir: os.Getenv("VENUS_DATA_DIR"), wall: &demoWall{}, home: room, room: room, player: newPretendPlayer(),
 		respond: geminiFromEnv(), lookups: liveFromEnv()}
+	spotify := spotifyFromEnv(filepath.Join("..", "build", "spotify"), filepath.Join(keyFolder, "soloist"))
+	if spotify != nil {
+		c.player = spotify
+	}
 	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
 	if v, ok := c.mouth.(*pocketSpeech); ok {
 		go v.warm()
@@ -541,5 +550,8 @@ func virtualPanel() *panel {
 	}
 	p := newPanel(c)
 	p.home.refresh(context.Background())
+	if spotify != nil {
+		go spotify.run()
+	}
 	return p
 }

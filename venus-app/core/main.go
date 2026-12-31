@@ -109,12 +109,21 @@ func main() {
 		}
 	} else if len(os.Args) == 2 && os.Args[1] == "--virtual" {
 		p = virtualPanel()
+		var helpers []interface{ stop() } // Programs that end with Core.
 		if v, ok := p.mouth.(*pocketSpeech); ok {
+			helpers = append(helpers, v)
+		}
+		if s, ok := p.player.(*spotifyPlayer); ok {
+			helpers = append(helpers, s)
+		}
+		if len(helpers) > 0 {
 			stop := make(chan os.Signal, 1)
 			signal.Notify(stop, os.Interrupt, syscall.SIGTERM) // Windows sends the second when the window closes.
 			go func() {
 				<-stop
-				v.stop()
+				for _, h := range helpers {
+					h.stop()
+				}
 				os.Exit(0)
 			}()
 		}

@@ -52,6 +52,8 @@ type panelConfig struct {
 	wall     wall    // The split-flap board, or nil.
 	home     devices // Home Assistant, or nil.
 
+	player player // Plays music, or nil.
+
 	room       *virtualHome      // Virtual mode's pretend living room, or nil.
 	ears       transcriber       // For the browser's microphone in virtual mode, or nil.
 	earsLocal  bool              // Recordings stay on this computer.
@@ -111,6 +113,7 @@ type panel struct {
 	home    *homeLink
 	digest  [32]byte
 	streams atomic.Int32
+	unmuted int // The volume before muting. Held with chat.turn.
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -128,6 +131,12 @@ func newPanel(c panelConfig) *panel {
 	p.board = newBoard(c.wall)
 	p.home = newHomeLink(c.home, p.hub)
 	p.hub.log("info", "Core started")
+	if live, ok := c.player.(interface{ onChange(func()) }); ok {
+		live.onChange(p.hub.wake)
+	}
+	if c.player != nil && c.lookups != nil {
+		c.lookups.music = true
+	}
 	if c.dataDir != "" {
 		p.saved.file = filepath.Join(c.dataDir, "now.json")
 		p.restore()
@@ -350,6 +359,7 @@ type status struct {
 	Talk   int         `json:"talk"` // Changes when the conversation does.
 	Timers []timer     `json:"timers"`
 	Door   *door       `json:"door,omitempty"`
+	Music  *playing    `json:"music,omitempty"`
 }
 
 func (p *panel) status() status {
@@ -359,6 +369,10 @@ func (p *panel) status() status {
 	if sensor, ok := p.panelConfig.home.(doorSensor); ok {
 		d := sensor.door()
 		s.Door = &d
+	}
+	if p.player != nil {
+		now := p.player.now()
+		s.Music = &now
 	}
 	return s
 }
@@ -754,6 +768,7 @@ func (p *panel) mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/board", p.guard(p.changeBoard))
 	mux.HandleFunc("GET /api/lights", p.guard(p.readLights))
 	mux.HandleFunc("POST /api/lights", p.guard(p.changeLight))
+	mux.HandleFunc("POST /api/music", p.guard(p.changeMusic))
 	mux.HandleFunc("PUT /api/settings", p.guard(p.saveSettings))
 	p.mountRoom(mux)
 }

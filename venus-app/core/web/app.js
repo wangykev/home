@@ -261,6 +261,7 @@ function apply(next) {
   skew = new Date(next.now) - Date.now();
   renderTimers();
   renderDoor();
+  renderMusic();
   catchUp();
   renderStatus();
   if (next.events.length && next.events[next.events.length - 1].id !== lastEvent) { pollBar(); if (app.virtual) { pollBoard(); pollLights(); } }
