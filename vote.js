@@ -1,10 +1,12 @@
 // Votes live in Abacus counters: one per person, numbered from 1, whose value is their three picks.
 const BOX = 'https://abacus.jasoncameron.dev', ROOM = 'venus-voice-7k2q9x';
 const $ = id => document.getElementById(id);
-const RANK = ['1st', '2nd', '3rd'], LETTERS = [...'ABCDEFGHIJ'], MOST = 25;
+const RANK = ['1st', '2nd', '3rd'], LETTERS = [...'ABCDEFGHIJ'], IN = [...'BCDFGHIJ'], MOST = 25;
 const E = 'ElevenLabs', P = 'Pocket TTS, runs at home for free';
 const V = {A: ['Lily', E], B: ['Jane', P], C: ['Jessica', E], D: ['Mary', P], E: ['Alice', E],
   F: ['Bella', E], G: ['Eve', P], H: ['Laura', E], I: ['Sarah', E], J: ['Matilda', E]};
+
+// LETTERS fixes how votes are stored, so it never changes. IN lists the voices still in the running.
 
 // This device's picks, and the slot and key that let it change its own vote.
 let s = {order: null, picks: [null, null, null], slot: 0, key: '', sent: 0};

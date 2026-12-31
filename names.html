@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Voices by name</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="description" content="The voices by name for Venus, our home assistant.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header><svg viewBox="0 0 200 200" aria-hidden="true"><defs><clipPath id="c"><circle cx="100" cy="100" r="96"/></clipPath></defs><g clip-path="url(#c)"><path fill="#e8744a" d="M0 0h200v200H0z"/><path fill="#f59a5b" d="M0 38q55-22 105 0t95-6v32q-50 18-100 0T0 74z"/><path fill="#ffd08a" d="M0 92q50 20 100 2t100 4v22q-55 14-100 0T0 118z"/><path fill="#f59a5b" d="M0 146q60-18 110 0t90-4v22q-50 14-95 2T0 168z"/><path fill="#b3154f" opacity=".35" d="M0 0v200h200v-20A120 120 0 0 1 60 0z"/></g></svg><div class="in"><h1>Voices by name</h1><p>Tap Cut on the ones you don't want in the vote.</p></div></header>
+<main><div class="in"><ul id="list"></ul></div>
+<section class="vote"><div class="in"><h2 id="left"></h2><p id="cuts" role="status"></p><button class="go" id="copy">Copy this list</button></div></section></main>
+<footer><div class="in"><p>All the voices are AI-generated, and the answers are made up.</p><p>Made with <a href="https://elevenlabs.io">ElevenLabs (elevenlabs.io)</a> and <a href="https://github.com/kyutai-labs/pocket-tts">Pocket TTS by Kyutai</a>.</p></div></footer>
+<script src="vote.js"></script>
+<script>{
+const ABOUT={B:'',C:'Playful, bright, warm',D:'',F:'Professional, bright, warm',G:'',H:'Enthusiastic, quirky',I:'Mature, reassuring, confident',J:'Knowledgeable, professional'};
+const CLIPS={lights:'Lights',weather:'Weather',sorry:'Bad news'};
+let cut=[],on='';const audio=new Audio();
+try{cut=JSON.parse(localStorage.getItem('venus-cut')||'[]').filter(l=>IN.includes(l))}catch{}
+$('list').innerHTML=[...IN].sort((a,b)=>V[a][1]<V[b][1]?1:V[a][1]>V[b][1]?-1:V[a][0]<V[b][0]?-1:1).map(l=>`<li data-l="${l}" style="grid-template-columns:1fr auto"><div><b style="font-size:20px">${V[l][0]}</b><span class="who">${V[l][1]}${ABOUT[l]?'<br>'+ABOUT[l]:''}</span></div><button data-cut></button><div class="row" style="grid-column:1/-1">${Object.entries(CLIPS).map(([k,t])=>`<button data-k="${k}">${t}</button>`).join('')}</div></li>`).join('');
+const names=a=>a.map(l=>V[l][0]).join(', ');
+const draw=()=>{for(const r of $('list').children){const l=r.dataset.l,c=cut.includes(l),b=r.querySelector('[data-cut]');b.textContent=c?'Keep':'Cut';b.setAttribute('aria-label',b.textContent+' '+V[l][0]);r.querySelector('b').style.textDecoration=c?'line-through':'';
+    for(const k of r.querySelectorAll('[data-k]')){const x=on===l+k.dataset.k;k.setAttribute('aria-pressed',x);k.setAttribute('aria-label',(x?'Stop ':'Play ')+V[l][0]+', '+CLIPS[k.dataset.k])}}
+  const keep=IN.filter(l=>!cut.includes(l));$('left').textContent=keep.length+(keep.length===1?' voice':' voices')+' left';
+  $('cuts').textContent=cut.length?'Cutting '+names(cut)+'. Keeping '+names(keep)+'.':'Nothing cut yet.';$('copy').disabled=!cut.length};
+audio.onended=()=>{on='';draw()};
+$('list').onclick=e=>{const b=e.target.closest('button');if(!b)return;const l=b.closest('li').dataset.l,k=b.dataset.k;
+  if(!k){cut=cut.includes(l)?cut.filter(x=>x!==l):[...cut,l];try{localStorage.setItem('venus-cut',JSON.stringify(cut))}catch{}}
+  else if(on===l+k){audio.pause();on=''}else{on=l+k;audio.src=`audio/${l.toLowerCase()}-${k}.mp3`;audio.play().catch(e=>{if(e.name!=='AbortError'){on='';draw();$('cuts').textContent="That clip didn't load. Try again."}})}
+  draw()};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('cuts').textContent);$('copy').textContent='Copied'}catch{$('copy').textContent='Select the text above to copy'}setTimeout(()=>$('copy').textContent='Copy this list',2000)};
+draw();
+}</script></body></html>

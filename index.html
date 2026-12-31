@@ -3,26 +3,26 @@
 <title>Pick Venus's voice</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<meta name="description" content="Listen to ten voices and pick your top three for Venus, our home assistant.">
+<meta name="description" content="Listen to the voices and pick your top three for Venus, our home assistant.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head><body>
 <header><svg viewBox="0 0 200 200" aria-hidden="true"><defs><clipPath id="c"><circle cx="100" cy="100" r="96"/></clipPath></defs><g clip-path="url(#c)"><path fill="#e8744a" d="M0 0h200v200H0z"/><path fill="#f59a5b" d="M0 38q55-22 105 0t95-6v32q-50 18-100 0T0 74z"/><path fill="#ffd08a" d="M0 92q50 20 100 2t100 4v22q-55 14-100 0T0 118z"/><path fill="#f59a5b" d="M0 146q60-18 110 0t90-4v22q-50 14-95 2T0 168z"/><path fill="#b3154f" opacity=".35" d="M0 0v200h200v-20A120 120 0 0 1 60 0z"/></g></svg>
-<div class="in"><h1>Pick Venus's voice</h1><p>Venus is our home assistant. Listen to ten voices, then choose the ones you'd want to hear around the house.</p></div></header>
+<div class="in"><h1>Pick Venus's voice</h1><p>Venus is our home assistant. Listen to the voices, then choose the ones you'd want to hear around the house.</p></div></header>
 <main><div class="in"><h2>Listen</h2>Every voice says the same three things. Choose your 1st, 2nd and 3rd.
 <div class="lines" id="lines"></div><p id="quote"></p><ul id="list"></ul><p id="err" role="alert" hidden>That clip didn't load. Check your connection and try again.</p></div>
 <section class="vote"><div class="in"><h2>Your vote</h2>
 <ol class="top" id="top" style="list-style:none"></ol>
 <div class="row"><button class="go" id="send">Vote</button><a class="btn" id="res" href="results.html" hidden>See total votes</a></div>
 <p id="msg" role="status">You'll see everyone's total after you vote. Your name isn't asked for or saved.</p></div></section></main>
-<footer><div class="in"><p>All ten voices are AI-generated, and the answers are made up.</p><p>Votes are stored by Abacus, a free public counter service. Anyone with this link can vote.</p><p>Made with <a href="https://elevenlabs.io">ElevenLabs (elevenlabs.io)</a> and <a href="https://github.com/kyutai-labs/pocket-tts">Pocket TTS by Kyutai</a>.</p></div></footer>
+<footer><div class="in"><p>All the voices are AI-generated, and the answers are made up.</p><p>Votes are stored by Abacus, a free public counter service. Anyone with this link can vote.</p><p>Made with <a href="https://elevenlabs.io">ElevenLabs (elevenlabs.io)</a> and <a href="https://github.com/kyutai-labs/pocket-tts">Pocket TTS by Kyutai</a>.</p></div></footer>
 <script src="vote.js"></script>
 <script>{
 const T={lights:['Lights',"Okay, the bedroom lights are off. Did you want me to get the hallway too?"],weather:['Weather',"It's 47 degrees and cloudy right now. Expect light rain after 3:30 PM, with a high of 52 and a 70% chance of showers tonight."],sorry:['Bad news',"Sorry, I couldn't reach the board just now, so nothing changed. Want me to try again?"]};
 const PLAY='<svg viewBox="0 0 24 24"><path d="M6 3l15 9-15 9z"/></svg>',STOP='<svg viewBox="0 0 24 24"><path d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>';
 let line='lights',on=null,busy=false;const audio=new Audio();
-if(!s.order){s.order=[...LETTERS];for(let i=9;i;i--){const j=Math.floor(Math.random()*(i+1));[s.order[i],s.order[j]]=[s.order[j],s.order[i]]}save()}
+if(s.order?.length!==IN.length||!IN.every(l=>s.order.includes(l))){s.order=[...IN];for(let i=IN.length-1;i;i--){const j=Math.floor(Math.random()*(i+1));[s.order[i],s.order[j]]=[s.order[j],s.order[i]]}save()}
 $('lines').innerHTML=Object.entries(T).map(([k,t])=>`<button data-k="${k}">${t[0]}</button>`).join('');
 $('list').innerHTML=s.order.map(l=>`<li data-l="${l}"><button class="play"></button><div><b>Voice ${l}</b><span class="who"></span><div class="bar"><i></i></div></div><div class="picks">${RANK.map((r,i)=>`<button data-r="${i}" aria-label="Voice ${l} ${r}">${r}</button>`).join('')}</div></li>`).join('');
 const draw=()=>{
@@ -49,6 +49,6 @@ $('send').onclick=async()=>{busy=true;draw();
   try{await cast();location.href='results.html'}
   catch{$('msg').textContent="Your vote didn't save. Wait a few seconds and try again."}
   busy=false;draw()};
-addEventListener('pageshow',()=>{load();draw()});
+addEventListener('pageshow',()=>{load();s.picks=s.picks.map(l=>IN.includes(l)?l:null);draw()});
 draw();
 }</script></body></html>
