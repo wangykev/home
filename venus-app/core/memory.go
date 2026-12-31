@@ -31,7 +31,7 @@ const referStyle = "\n\n(Work out what they mean before answering. Something the
 	"Don't end with an offer or a question, unless you need the answer. Never say you changed, added, saved, set or scheduled anything, except with the replies below.%s)"
 
 // editStyle is added while a message of Venus's is up.
-const editStyle = " If they want the message on the board itself changed, reply only with EDIT: and its complete new text, keeping everything they didn't ask to change, such as EDIT: DINNER AT 8. " +
+const editStyle = " If they want the message on the board itself changed, reply only with EDIT: and its complete new text, keeping everything they didn't ask to change, such as EDIT: DINNER AT 8. Never use EDIT: when they ask to see something new, such as the ingredients for a dish. " +
 	"It has room for 3 lines of 16 characters." + keepStyle
 
 const keepStyle = " To keep what is on the board up longer, reply only with KEEP: and a number of minutes from now, or KEEP: ALWAYS."

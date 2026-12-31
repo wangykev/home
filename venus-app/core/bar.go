@@ -26,7 +26,7 @@ const (
 		"Such as BAR: ALCOHOL vodka, triple sec | MIXERS lime juice, soda water | OUT gin. Spirits, liqueurs, vermouth, bitters, wine and beer are ALCOHOL. Juice, soda, syrup, cream, fruit, herbs and ice are MIXERS. " +
 		"For OUT use the name from the lists. Give only what they say in this message, never something from earlier again, and write nothing after it. Not for food, and not when they only ask a question. " +
 		"If they ask what to buy or get for drinks, a party or a kind of cocktail, reply only with SHOP: and what they want, such as SHOP: tropical cocktails for 8. " +
-		"If they ask what they can make, name only drinks that need nothing beyond these lists, ice, water, sugar and salt, or say what one thing is missing. For how to make a drink, use PLAN:."
+		"If they ask what they can make, name only drinks that need nothing beyond these lists, ice, water, sugar and salt, or say what one thing is missing. What they name in the question counts as something they have, even if it isn't in the lists. For how to make a drink, use PLAN:."
 	shopRules = "Plan drinks for a home party and write the shopping list. Use this exact form and nothing else:\n" +
 		"DRINKS: two to four cocktails that fit the request, with commas between them\n" +
 		"ALCOHOL\nwhite rum, 1 bottle | WHITE RUM\n" +

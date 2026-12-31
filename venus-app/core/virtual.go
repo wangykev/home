@@ -31,6 +31,10 @@ const (
 		"If there is no clear speech, reply with NONE."
 )
 
+// roomStyle tells Gemini about these lights.
+const roomStyle = "\n\n(These lights can be switched and dimmed, but they are white only. If they want a color, say so without any DO:. " +
+	"For all of them at once use one command, such as DO: set all the living room lights to 30%.)"
+
 // door is what a contact sensor on a door reports. It can't open anything.
 type door struct {
 	Name  string    `json:"name"`
@@ -80,8 +84,9 @@ var (
 	// plain command. That keeps "the bedroom light" from changing this room.
 	lightWords = set("turn", "switch", "set", "put", "make", "dim", "brighten", "on", "off", "the", "my", "our", "a", "all", "every", "everything", "of",
 		"in", "to", "at", "and", "living", "room", "light", "lights", "lamp", "lamps", "number", "brightness")
-	lightAsks = set("is", "are", "what", "whats", "which", "how", "bright", "any", "right", "now", "currently", "still", "state", "status")
-	doorAsks  = set("is", "was", "did", "has", "whats", "what", "are", "the", "my", "our", "apartment", "front", "door", "doors", "open", "opened", "closed",
+	lightVerbs = set("turn", "switch", "set", "put", "make", "dim", "brighten")
+	lightAsks  = set("is", "are", "what", "whats", "which", "how", "bright", "any", "right", "now", "currently", "still", "state", "status")
+	doorAsks   = set("is", "was", "did", "has", "whats", "what", "are", "the", "my", "our", "apartment", "front", "door", "doors", "open", "opened", "closed",
 		"close", "shut", "ajar", "i", "we", "leave", "left", "been", "when", "how", "long", "last", "tell", "me", "if", "whether", "right", "now",
 		"currently", "still", "sensor", "state", "status", "of", "for", "or")
 )
@@ -174,7 +179,14 @@ func (v *virtualHome) command(ctx context.Context, sentence string) (string, err
 	} else if level > 0 && !off {
 		on = true
 	}
-	if on == off || !w.only(lightWords, numbers) {
+	verbs := 0
+	for _, x := range w {
+		if lightVerbs[x.key] {
+			verbs++
+		}
+	}
+	// "Turn on light 1 and set light 3 to 20%" is two commands.
+	if on == off || verbs > 1 || !w.only(lightWords, numbers) {
 		return "", homeNoMatch
 	}
 	picked := v.pick(w)

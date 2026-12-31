@@ -163,7 +163,7 @@ func gemini(keys ...string) responder {
 		with := func(address string, ring *keyring) func(context.Context) (string, error) {
 			return func(ctx context.Context) (string, error) {
 				return ring.try(ctx, func(key string) (string, error) {
-					return generate(ctx, client, address, key, instructions, turns, 512)
+					return generate(ctx, client, address, key, instructions, turns, 1500)
 				})
 			}
 		}
@@ -181,7 +181,8 @@ func generate(ctx context.Context, client *http.Client, address, key, rules stri
 	err := geminiPost(ctx, client, address, key, map[string]any{
 		"systemInstruction": line("", rules),
 		"contents":          turns,
-		"generationConfig":  map[string]any{"maxOutputTokens": most},
+		// A little thinking takes about 0.2 seconds, and gets dates and trick questions right more often.
+		"generationConfig": map[string]any{"maxOutputTokens": most, "thinkingConfig": map[string]string{"thinkingLevel": "low"}},
 	}, &result)
 	if err != nil {
 		return "", err
@@ -294,7 +295,7 @@ func consult(ctx context.Context, respond responder, history []message, text, st
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if reply = oneLine(orderLine(reply)); reply == "" || len(reply) > 2800 {
+	if reply = oneLine(orderLine(unstarred(reply))); reply == "" || len(reply) > 2800 {
 		return "", blocked
 	}
 	return reply, nil

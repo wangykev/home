@@ -17,21 +17,22 @@ import (
 func TestVirtualLights(t *testing.T) {
 	ctx := context.Background()
 	for text, want := range map[string]string{
-		"turn on the living room lights":     "Turned on all the living room lights|100 100 100 100",
-		"turn on light 2":                    "Turned on Living room light 2|0 100 0 0",
-		"turn on lights 1 and 3":             "Turned on Living room light 1 and Living room light 3|100 0 100 0",
-		"switch on the third light":          "Turned on Living room light 3|0 0 100 0",
-		"set living room light 4 to 40%":     "Set Living room light 4 to 40%|0 0 0 40",
-		"dim all 4 lights to 20 percent":     "Set all the living room lights to 20%|20 20 20 20",
-		"turn on the bedroom light":          "|0 0 0 0",
-		"turn on 2 lights":                   "|0 0 0 0",
-		"turn on all the lights but light 2": "|0 0 0 0",
-		"turn light 1 on and light 2 off":    "|0 0 0 0",
-		"turn on light 7":                    "|0 0 0 0",
-		"set a timer for 4 minutes":          "|0 0 0 0",
-		"turn on light to":                   "Turned on Living room light 2|0 100 0 0",
-		"set light to 40%":                   "Set all the living room lights to 40%|40 40 40 40",
-		"go on":                              "|0 0 0 0",
+		"turn on the living room lights":         "Turned on all the living room lights|100 100 100 100",
+		"turn on light 2":                        "Turned on Living room light 2|0 100 0 0",
+		"turn on lights 1 and 3":                 "Turned on Living room light 1 and Living room light 3|100 0 100 0",
+		"switch on the third light":              "Turned on Living room light 3|0 0 100 0",
+		"set living room light 4 to 40%":         "Set Living room light 4 to 40%|0 0 0 40",
+		"dim all 4 lights to 20 percent":         "Set all the living room lights to 20%|20 20 20 20",
+		"turn on the bedroom light":              "|0 0 0 0",
+		"turn on 2 lights":                       "|0 0 0 0",
+		"turn on all the lights but light 2":     "|0 0 0 0",
+		"turn light 1 on and light 2 off":        "|0 0 0 0",
+		"turn on light 1 and set light 3 to 20%": "|0 0 0 0",
+		"turn on light 7":                        "|0 0 0 0",
+		"set a timer for 4 minutes":              "|0 0 0 0",
+		"turn on light to":                       "Turned on Living room light 2|0 100 0 0",
+		"set light to 40%":                       "Set all the living room lights to 40%|40 40 40 40",
+		"go on":                                  "|0 0 0 0",
 	} {
 		v := newVirtualHome()
 		said, err := v.command(ctx, text)
