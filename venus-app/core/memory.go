@@ -415,7 +415,7 @@ func (p *panel) working(onBoard bool) (s string) {
 	if g := p.chat.guide(); g != nil {
 		s += g.style(p.chat.otherGuides(), onBoard)
 	}
-	s += p.timers.describe() + timerStyle + p.bar.stock().style()
+	s += p.timers.describe() + timerStyle + p.plans.describe() + fmt.Sprintf(planStyleNow, time.Now().Format("Monday 2006-01-02 15:04")) + p.bar.stock().style()
 	if onBoard {
 		s += " To show timers on the board, reply only with TIMER: SHOW and its name. To show a list of drinks on it, reply only with SHOW: ALCOHOL, SHOW: MIXERS or SHOW: SHOPPING LIST."
 	}

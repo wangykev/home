@@ -86,6 +86,9 @@ an answer.
   “turn the TV down” control a pretend TV with the limits of a real one. “Pause” and
   “turn it down” are for whichever of the TV and the music makes sound, and if both
   do, for the one used last. [Connect the real TV](#tv) when it's there.
+- “Remind me at 9:30 to call mom”, “remind me in 20 minutes” and “wake me up at 7” set
+  [reminders and alarms](#reminders-and-plans). “Show the weather at 10” and “turn off
+  the lights at 11” wait for their time.
 - Whisper turns speech into text on this computer. It needs `whisper-cli` on
   the PATH (`scoop install whisper-cpp` on Windows, `brew install whisper-cpp`
   on a Mac). `VENUS_WHISPER_MODEL` picks another model. Without Whisper,
@@ -228,6 +231,26 @@ for drinks, such as `2 VOD, 1 LIME`. What Venus says has the exact amounts.
 
 Nothing goes on the board unless you ask. Recipes and timers survive a restart if
 Core has a data folder. A timer that ends meanwhile rings when Core is back. `guide.go` and `timer.go` hold all of this.
+
+### Reminders and plans
+
+- “Remind me at 9:30 to call mom”, “in 20 minutes remind me to check the rice”, “set an
+  alarm for 7 AM”, “remind me every weekday at 8 to stretch”. When one comes up, the
+  page chimes and says it, and the board shows it. On the Pi, Voice chimes and the
+  board shows it, because Voice can't start talking by itself yet.
+- “Show the weather at 10”, “turn off the lights at 11 PM” or “at 8 tell me the news”
+  do that later, by the same rules as if you asked then. A time can only come first
+  or last in these. “Tell me the weather at 10” is still a question.
+- Without AM or PM, it is the next one to come, or for another day a time when people
+  are awake. Venus always says the time back, so “no, AM” or “make it 10” fixes it.
+- “What are my reminders?”, “cancel my 9:30 reminder”, “never mind” right after setting
+  one, and “snooze for 10 minutes” or “stop” once it rings.
+- They repeat daily, on weekdays or weekends, or weekly, but not every few minutes.
+- They are kept in `reminders.json` in the data folder, or in `~/.venus` in virtual
+  mode. Core has to be running. A one-time reminder that was missed comes up when
+  Core starts. A request more than 10 minutes late isn't carried out, and Venus says so.
+- Reminders are part of what Gemini gets with each question, so it can answer
+  “how long until I have to leave?”.
 
 ### Home bar
 

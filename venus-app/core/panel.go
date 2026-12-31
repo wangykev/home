@@ -52,9 +52,10 @@ type panelConfig struct {
 	wall     wall    // The split-flap board, or nil.
 	home     devices // Home Assistant, or nil.
 
-	player player      // Plays music, or nil.
-	tv     television  // The TV, or nil.
-	videos videoFinder // Finds a YouTube video to play, or nil to only search.
+	plansDir string      // Where reminders are kept, or empty for RAM.
+	player   player      // Plays music, or nil.
+	tv       television  // The TV, or nil.
+	videos   videoFinder // Finds a YouTube video to play, or nil to only search.
 
 	room       *virtualHome      // Virtual mode's pretend living room, or nil.
 	ears       transcriber       // For the browser's microphone in virtual mode, or nil.
@@ -89,6 +90,7 @@ type exchange struct {
 	forget     bool    // Ends the conversation.
 	drop       bool    // Forgets the last question only.
 	toBoard    bool    // They asked for the board.
+	planned    bool    // It was asked earlier, for now.
 }
 
 // session is one signed-in browser. They all share one conversation.
@@ -107,6 +109,7 @@ type panel struct {
 	hub       *hub
 	chat      *conversation
 	timers    *timers
+	plans     *plans
 	bar       *bar
 	tick      time.Duration // How often a timer on the board is checked.
 	saved     stateFile
@@ -125,7 +128,7 @@ type panel struct {
 }
 
 func newPanel(c panelConfig) *panel {
-	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, bar: newBar(c.dataDir), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
+	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, plans: &plans{}, bar: newBar(c.dataDir), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
 	p.timers.done = func(string) { p.hub.log("good", "A timer finished") }
 	p.timers.changed = p.save
 	p.digest = sha256.Sum256([]byte(c.password))
@@ -147,6 +150,10 @@ func newPanel(c panelConfig) *panel {
 	if c.dataDir != "" {
 		p.saved.file = filepath.Join(c.dataDir, "now.json")
 		p.restore()
+	}
+	if c.plansDir != "" {
+		p.plans.file = plansFile(c.plansDir)
+		p.plans.load()
 	}
 	return p
 }
@@ -211,7 +218,7 @@ func dataDir() string {
 }
 
 func panelFromEnv() *panel {
-	c := panelConfig{dataDir: dataDir(), voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
+	c := panelConfig{dataDir: dataDir(), plansDir: dataDir(), voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
 	if h := homeFromEnv(); h != nil {
 		c.wall, c.home = h, h
 		if tv := tvFromEnv(h); tv != nil {
@@ -231,6 +238,7 @@ func panelFromEnv() *panel {
 	if p.home != nil {
 		go p.home.watch()
 	}
+	go p.keepTime()
 	return p
 }
 
@@ -369,6 +377,7 @@ type status struct {
 	Now    time.Time   `json:"now"`
 	Talk   int         `json:"talk"` // Changes when the conversation does.
 	Timers []timer     `json:"timers"`
+	Plans  []plan      `json:"plans"`
 	Door   *door       `json:"door,omitempty"`
 	Music  *playing    `json:"music,omitempty"`
 	TV     *screen     `json:"tv,omitempty"`
@@ -377,7 +386,7 @@ type status struct {
 func (p *panel) status() status {
 	voice, events := p.hub.snapshot()
 	_, _, talk := p.chat.memory()
-	s := status{Voice: voice, Events: events, Host: readHost(), Home: p.home.state(), Now: time.Now(), Talk: talk, Timers: p.timers.snapshot()}
+	s := status{Voice: voice, Events: events, Host: readHost(), Home: p.home.state(), Now: time.Now(), Talk: talk, Timers: p.timers.snapshot(), Plans: p.plans.snapshot()}
 	if sensor, ok := p.panelConfig.home.(doorSensor); ok {
 		d := sensor.door()
 		s.Door = &d
@@ -780,6 +789,7 @@ func (p *panel) mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/bar", p.guard(p.readBar))
 	mux.HandleFunc("POST /api/bar", p.guard(p.changeBar))
 	mux.HandleFunc("POST /api/timers", p.guard(p.stopTimer))
+	mux.HandleFunc("POST /api/plans", p.guard(p.stopPlan))
 	mux.HandleFunc("GET /api/board", p.guard(p.readBoard))
 	mux.HandleFunc("POST /api/board", p.guard(p.changeBoard))
 	mux.HandleFunc("GET /api/lights", p.guard(p.readLights))

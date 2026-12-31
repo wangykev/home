@@ -211,7 +211,7 @@ func TestTimers(t *testing.T) {
 	}
 	for _, c := range [][3]string{
 		{"Set a timer for 20 minutes", "", "speak: Timer set for 20 minutes."},
-		{"Remind me to flip the chicken in 5 minutes", "TIMER: SET 5 minutes flip the chicken", "speak: Timer set for 5 minutes: flip the chicken."},
+		{"Start a 5 minute countdown to flip the chicken", "TIMER: SET 5 minutes flip the chicken", "speak: Timer set for 5 minutes: flip the chicken."},
 		{"How long is left?", "TIMER: SHOW", "speak: Timers: flip the chicken has 5 minutes left; 20 minute timer has 20 minutes left."},
 		{"Add 5 minutes to the timer", "TIMER: ADD 5 minutes", "speak: Which one: flip the chicken or 20 minute timer?"},
 		{"Add 5 minutes to the chicken timer", "TIMER: ADD 5 minutes chicken", "speak: Okay, 10 minutes left on flip the chicken."},

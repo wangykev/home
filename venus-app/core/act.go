@@ -437,6 +437,21 @@ func count(n int, unit string) string {
 // carryOut decides where a reply goes and puts it there. The caller owns
 // p.chat.turn. x arrives with the question filled in.
 func (p *panel) carryOut(ctx context.Context, x *exchange) error {
+	if !x.planned {
+		if (p.plans.ringing() || p.timers.ringing()) && silenceWords[commandWords(x.Question).keys()] {
+			p.plans.silence()
+			p.timers.silence()
+			p.hub.log("info", "Stopped a chime")
+			x.Answer, x.To = "Okay.", "speak"
+			return nil
+		}
+		if said, ok, err := p.later(ctx, x, x.Question); ok {
+			if x.Answer = said; x.To == "" {
+				x.To = "speak"
+			}
+			return err
+		}
+	}
 	if x.forget, x.drop = wantsToForget(x.Question), wantsToDrop(x.Question); x.forget || x.drop {
 		x.Answer, x.To = "Okay.", "speak"
 		return nil

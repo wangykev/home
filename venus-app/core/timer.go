@@ -20,7 +20,7 @@ const (
 	maxTimer   = 24 * time.Hour
 	ringFor    = 10 * time.Minute // Then a finished timer goes away by itself.
 	soundFor   = 2 * time.Minute  // How much of that makes a noise.
-	timerStyle = " To set a timer or reminder, or to change one, reply only with TIMER: SET, its length and what it is for, such as TIMER: SET 20 minutes rice, or TIMER: ADD 5 minutes rice, or TIMER: CANCEL rice, or TIMER: CANCEL ALL. " +
+	timerStyle = " To set a timer, or to change one, reply only with TIMER: SET, its length and what it is for, such as TIMER: SET 20 minutes rice, or TIMER: ADD 5 minutes rice, or TIMER: CANCEL rice, or TIMER: CANCEL ALL. " +
 		"Do that only when they ask for one."
 )
 
@@ -361,6 +361,12 @@ func (p *panel) timerCommand(ctx context.Context, x *exchange, what string, show
 		return said, err
 	case "SHOW":
 		if show == nil {
+			if len(p.plans.snapshot()) > 0 {
+				if len(p.timers.snapshot()) == 0 {
+					return strings.TrimSpace(p.plans.describe()), nil
+				}
+				return strings.TrimSpace(p.timers.describe() + p.plans.describe()), nil
+			}
 			return strings.TrimSpace(p.timers.describe()), nil
 		}
 		found := p.timers.find(name)
@@ -371,6 +377,18 @@ func (p *panel) timerCommand(ctx context.Context, x *exchange, what string, show
 	case "ADD", "CANCEL":
 		found := p.timers.find(name)
 		all := strings.EqualFold(strings.TrimSpace(name), "all")
+		if reminders := p.matching(name, false); len(found) == 0 && !all && len(reminders) == 1 {
+			// "Add 5 minutes to the chicken" can mean a reminder.
+			x.Note = "Reminder"
+			one := reminders[0]
+			if strings.EqualFold(do, "CANCEL") {
+				p.plans.remove(one.ID)
+				return "Cancelled: " + one.what() + " " + one.When + ".", nil
+			}
+			if timed {
+				return "Okay, " + one.what() + " is now " + sayWhen(p.plans.shift(one.ID, long), time.Now(), one.Days) + ".", nil
+			}
+		}
 		switch {
 		case len(found) == 0 && len(p.timers.snapshot()) == 0:
 			return "There's no timer running.", nil

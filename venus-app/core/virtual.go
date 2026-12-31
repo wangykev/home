@@ -554,7 +554,11 @@ func virtualPanel() *panel {
 	if c.mouth == nil {
 		log.Print("No voice yet, so the browser's own voice reads answers. Run voice/get-voice.sh for a free one.")
 	}
+	if c.plansDir = c.dataDir; c.plansDir == "" {
+		c.plansDir = keyFolder
+	}
 	p := newPanel(c)
+	go p.keepTime()
 	p.home.refresh(context.Background())
 	if spotify != nil {
 		go spotify.run()

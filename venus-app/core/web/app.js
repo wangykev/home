@@ -228,8 +228,9 @@ function clock(ms) {
 function renderTimers() {
   const list = status?.timers || [];
   const box = $('timers');
-  box.hidden = !list.length;
-  const key = list.map(t => t.id + (t.done ? 'd' : '')).join();
+  const plans = status?.plans || [];
+  box.hidden = !list.length && !plans.length;
+  const key = JSON.stringify([list.map(t => t.id + (t.done ? 'd' : '')), plans.map(p => [p.id, p.when, p.done])]);
   if (box.dataset.key !== key) {
     box.dataset.key = key;
     box.replaceChildren(...list.map(t => {
@@ -239,7 +240,7 @@ function renderTimers() {
         try { status.timers = (await call('POST', '/api/timers', { id: t.id })).timers; renderTimers(); } catch { /* the next update shows it */ }
       });
       return el('li', { className: t.done ? 'done' : '' }, el('span', { className: 'name', textContent: t.name }), el('span', { className: 'left' }), b);
-    }));
+    }), ...plans.map(planItem));
   }
   list.forEach((t, i) => { box.children[i].querySelector('.left').textContent = t.done ? 'Done' : clock(new Date(t.end) - Date.now() - skew); });
   for (const t of list.filter(t => t.done && !rang.has(t.id))) {
@@ -249,11 +250,35 @@ function renderTimers() {
     if ($('speak').checked || mic.on) say(text, true);
   }
 }
+const planName = p => p.text || (p.alarm ? 'Alarm' : 'Reminder');
+
+function planItem(p) {
+  const b = el('button', { type: 'button', className: 'quiet', textContent: p.done ? 'Dismiss' : 'Cancel' });
+  b.setAttribute('aria-label', `${b.textContent} ${planName(p)}`);
+  b.addEventListener('click', async () => {
+    try { status.plans = (await call('POST', '/api/plans', { id: p.id })).plans; renderTimers(); } catch { /* the next update shows it */ }
+  });
+  return el('li', { className: p.done ? 'done' : '' }, el('span', { className: 'name', textContent: planName(p) }), el('span', { className: 'left', textContent: p.done ? 'Now' : p.when.replace(/^at /, '') }), b);
+}
+
+// Reminders are announced once, and not again when the page is reloaded later.
+function announcePlans() {
+  const ago = p => Date.now() + skew - new Date(p.at);
+  for (const p of (status.plans || []).filter(p => p.done && p.say && !rang.has('p' + p.id))) {
+    rang.add('p' + p.id);
+    if (ago(p) > 30000) continue;
+    $('ringing').textContent = p.say;
+    if ($('speak').checked || mic.on || !p.do) say(p.say, true);
+  }
+  return (status.plans || []).some(p => p.done && ago(p) < p.ring * 1000);
+}
+
 let beat = 0;
 setInterval(() => {
   if (!status || app?.lock) return;
   renderTimers();
-  if (status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000) && beat++ % 4 === 0) chime();
+  const reminds = announcePlans();
+  if (reminds || status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000)) { if (beat++ % 4 === 0) chime(); } else beat = 0;
 }, 1000);
 
 function apply(next) {

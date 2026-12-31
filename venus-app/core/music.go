@@ -307,7 +307,13 @@ func (p *panel) music(ctx context.Context, x *exchange) (string, bool, error) {
 		for _, part := range []string{first, second} {
 			var one string
 			var err error
-			if do, _ := p.mediaSays(part, x.Note); do != nil {
+			promise, planned, failed := "", false, error(nil)
+			if !x.planned {
+				promise, planned, failed = p.later(ctx, x, part) // "Turn on the lights. Play jazz at 7."
+			}
+			if planned {
+				one, err = promise, failed
+			} else if do, _ := p.mediaSays(part, x.Note); do != nil {
 				one, err = do(ctx, x)
 			} else {
 				one, err = p.answerOrAct(ctx, x, part)

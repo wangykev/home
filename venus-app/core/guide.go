@@ -397,7 +397,7 @@ func (p *panel) writeGuide(ctx context.Context, x *exchange, what string) (g *gu
 
 // orders reports a reply that is meant for Core, not for the listener.
 func orders(reply string) bool {
-	for _, o := range []string{"DO:", "EDIT:", "KEEP:", "PLAN:", "STEP:", "SHOW:", "TIMER:", "BAR:", "SHOP:", "MUSIC:", "TV:"} {
+	for _, o := range []string{"DO:", "EDIT:", "KEEP:", "PLAN:", "STEP:", "SHOW:", "TIMER:", "BAR:", "SHOP:", "MUSIC:", "TV:", "REMIND:", "LATER:"} {
 		if strings.Contains(reply, o) {
 			return true
 		}
@@ -421,6 +421,10 @@ func orderLine(reply string) string {
 // board, and is nil unless the person asked for the board. ok is false if reply
 // is an ordinary answer.
 func (p *panel) command(ctx context.Context, x *exchange, reply string, show func([]string) error) (said string, ok bool, err error) {
+	if strings.Contains(reply, "REMIND:") || strings.Contains(reply, "LATER:") {
+		said, err = p.planOrder(ctx, x, reply)
+		return said, true, err
+	}
 	if _, what, found := strings.Cut(reply, "TIMER:"); found {
 		said, err = p.timerCommand(ctx, x, strings.TrimSpace(what), show)
 		return said, true, err
