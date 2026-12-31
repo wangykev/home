@@ -1,7 +1,7 @@
 // Votes live in Abacus counters: one per person, numbered from 1, whose value is their three picks.
 const BOX = 'https://abacus.jasoncameron.dev', ROOM = 'venus-voice-7k2q9x';
 const $ = id => document.getElementById(id);
-const RANK = ['1st', '2nd', '3rd'], LETTERS = [...'ABCDEFGHIJ'], IN = [...'BCDFGHIJ'], MOST = 25;
+const RANK = ['1st', '2nd', '3rd'], LETTERS = [...'ABCDEFGHIJ'], IN = [...'BCGHI'], MOST = 25;
 const E = 'ElevenLabs', P = 'Pocket TTS, runs at home for free';
 const V = {A: ['Lily', E], B: ['Jane', P], C: ['Jessica', E], D: ['Mary', P], E: ['Alice', E],
   F: ['Bella', E], G: ['Eve', P], H: ['Laura', E], I: ['Sarah', E], J: ['Matilda', E]};
