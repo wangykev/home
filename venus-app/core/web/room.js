@@ -194,8 +194,8 @@ function renderMic() {
   b.setAttribute('aria-pressed', mic.on);
   $('skip').hidden = !speaking();
   $('mic-note').textContent = mic.note || (!app.ears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
-    : (app.ears_local ? 'Recordings stay on this computer. Questions go to Google’s Gemini as text' : 'While it listens, recordings go to Google’s Gemini')
-      + (app.mouth ? ', and answers to ElevenLabs.' : '.'));
+    : (app.ears_local ? `Recordings${app.mouth_local ? ' and the voice' : ''} stay on this computer. Questions go to Google’s Gemini as text` : 'While it listens, recordings go to Google’s Gemini')
+      + (app.mouth && !app.mouth_local ? ', and answers to ElevenLabs.' : '.'));
   $('mic-note').classList.toggle('error', !!mic.note);
 }
 

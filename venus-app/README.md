@@ -45,6 +45,7 @@ lights and the door sensor are pretend, on the page's **Room** tab.
 
 ```sh
 bash voice/get-whisper.sh
+bash voice/get-voice.sh
 cd core
 go run . --virtual
 ```
@@ -66,8 +67,13 @@ an answer.
   recordings go to Gemini and each one uses a request from its daily limit.
 - Keys come from `gemini.key`, `gemini2.key`, `gemini-search.key`, `elevenlabs.key` and
   `elevenlabs2.key` in `~/.venus`, unless the variables below are set. Setting
-  one to nothing turns it off. Without ElevenLabs the browser's own voice
-  reads answers. Without Gemini, only device and simple board commands work.
+  one to nothing turns it off. Without Gemini, only device and simple board commands work.
+- Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
+  a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
+  of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is
+  downloaded the first time. `VENUS_SPEECH=elevenlabs` uses ElevenLabs instead.
+  With neither, the browser's own voice reads answers. The model and voices are
+  by Kyutai, licensed CC BY 4.0. Voices from other sets can have other licenses.
 - The room resets when Core stops. Welcoming guests at the door is a Home
   Assistant automation, so it doesn't run here.
 

@@ -52,10 +52,11 @@ type panelConfig struct {
 	wall     wall    // The split-flap board, or nil.
 	home     devices // Home Assistant, or nil.
 
-	room      *virtualHome      // Virtual mode's pretend living room, or nil.
-	ears      transcriber       // For the browser's microphone in virtual mode, or nil.
-	earsLocal bool              // Recordings stay on this computer.
-	mouth     speechSynthesizer // For the browser's speaker in virtual mode, or nil.
+	room       *virtualHome      // Virtual mode's pretend living room, or nil.
+	ears       transcriber       // For the browser's microphone in virtual mode, or nil.
+	earsLocal  bool              // Recordings stay on this computer.
+	mouth      speechSynthesizer // For the browser's speaker in virtual mode, or nil.
+	mouthLocal bool              // It speaks on this computer.
 }
 
 type exchange struct {
@@ -388,6 +389,7 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	reply["ears"] = p.ears != nil
 	reply["ears_local"] = p.earsLocal
 	reply["mouth"] = p.mouth != nil
+	reply["mouth_local"] = p.mouthLocal
 	reply["status"] = p.status()
 	if p.voice != nil {
 		view, err := p.voice.view()

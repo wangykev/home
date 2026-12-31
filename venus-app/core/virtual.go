@@ -398,7 +398,7 @@ func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 	text := printable(body.Text)
 	switch {
 	case p.mouth == nil:
-		fail(w, http.StatusConflict, "ElevenLabs isn't set up yet.")
+		fail(w, http.StatusConflict, "Venus has no voice of its own yet.")
 		return
 	case text == "" || len(text) > 2800:
 		fail(w, http.StatusBadRequest, "That can't be read aloud.")
@@ -492,13 +492,25 @@ func useKeyFiles(folder string) {
 	}
 }
 
+// virtualVoice prefers the free voice, so trying things out costs no credits.
+func virtualVoice(folder, choice string, paid speechSynthesizer) (voice speechSynthesizer, local bool) {
+	if v := localSpeech(folder); v != nil && choice != "elevenlabs" {
+		return v, true
+	}
+	return paid, false
+}
+
 func virtualPanel() *panel {
 	if home, err := os.UserHomeDir(); err == nil {
 		useKeyFiles(filepath.Join(home, ".venus"))
 	}
 	room := newVirtualHome()
 	c := panelConfig{dataDir: os.Getenv("VENUS_DATA_DIR"), wall: &demoWall{}, home: room, room: room,
-		respond: geminiFromEnv(), lookups: liveFromEnv(), mouth: speechFromEnv()}
+		respond: geminiFromEnv(), lookups: liveFromEnv()}
+	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
+	if v, ok := c.mouth.(*pocketSpeech); ok {
+		go v.warm()
+	}
 	model := os.Getenv("VENUS_WHISPER_MODEL")
 	if model == "" {
 		model = filepath.Join("..", "build", "whisper", "ggml-base.en.bin") // Where get-whisper.sh puts it.
@@ -514,7 +526,7 @@ func virtualPanel() *panel {
 		log.Print("No Gemini key, so only device and board commands work. Put one in ~/.venus/gemini.key.")
 	}
 	if c.mouth == nil {
-		log.Print("No ElevenLabs key, so the browser's own voice reads answers. Put one in ~/.venus/elevenlabs.key.")
+		log.Print("No voice yet, so the browser's own voice reads answers. Run voice/get-voice.sh for a free one.")
 	}
 	p := newPanel(c)
 	p.home.refresh(context.Background())
