@@ -384,7 +384,7 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 		fail(w, http.StatusBadGateway, explain(err))
 		return
 	}
-	send(w, http.StatusOK, map[string]string{"text": heard(text)})
+	send(w, http.StatusOK, map[string]any{"text": heard(text), "wait": trailing(heard(text))})
 }
 
 // sayAloud streams one reply as 16 kHz mono S16_LE.
@@ -468,6 +468,7 @@ func (p *panel) mountRoom(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("POST /api/hear", p.guard(p.hear))
+	mux.HandleFunc("POST /api/turn", p.guard(p.turnEnd))
 	mux.HandleFunc("POST /api/say", p.guard(p.sayAloud))
 	mux.HandleFunc("POST /api/door", p.guard(p.moveDoor))
 }
@@ -510,6 +511,12 @@ func virtualPanel() *panel {
 	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
 	if v, ok := c.mouth.(*pocketSpeech); ok {
 		go v.warm()
+	}
+	if j := smartTurn(".."); j != nil {
+		c.turns = func(_ context.Context, pcm []byte) (float64, error) { return j.score(pcm) }
+		go j.warm()
+	} else {
+		log.Print("Smart Turn isn't set up, so a short silence ends each sentence. Run voice/get-turn.sh to let people pause.")
 	}
 	model := os.Getenv("VENUS_WHISPER_MODEL")
 	if model == "" {

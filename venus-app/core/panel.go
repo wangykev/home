@@ -57,6 +57,7 @@ type panelConfig struct {
 	earsLocal  bool              // Recordings stay on this computer.
 	mouth      speechSynthesizer // For the browser's speaker in virtual mode, or nil.
 	mouthLocal bool              // It speaks on this computer.
+	turns      turnScorer        // Hears whether a sentence is finished, or nil.
 }
 
 type exchange struct {
@@ -390,6 +391,7 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	reply["ears_local"] = p.earsLocal
 	reply["mouth"] = p.mouth != nil
 	reply["mouth_local"] = p.mouthLocal
+	reply["turns"] = p.turns != nil
 	reply["status"] = p.status()
 	if p.voice != nil {
 		view, err := p.voice.view()

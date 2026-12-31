@@ -93,8 +93,8 @@ function browserSpeech(text, gen) {
 
 /* ---------- microphone ---------- */
 
-const mic = { on: false, opening: false, hearing: false, state: 'idle', note: '', stream: null, ctx: null };
-const turnBuffer = { before: [], frames: null, voiced: 0, silent: 0, floor: .004, recent: [] };
+const mic = { on: false, opening: false, state: 'idle', note: '', stream: null, ctx: null };
+const turnBuffer = { floor: .004 };
 
 async function openMic() {
   mic.opening = true; mic.note = '';
@@ -128,7 +128,10 @@ function closeMic(note = '') {
   renderMic(); renderStatus();
 }
 
-function resetTurn() { Object.assign(turnBuffer, { before: [], frames: null, voiced: 0, silent: 0, recent: [] }); }
+function resetTurn() {
+  turnBuffer.pause?.stop.abort();
+  Object.assign(turnBuffer, { before: [], frames: null, voiced: 0, silent: 0, recent: [], pause: null });
+}
 
 function setMic(state) {
   if (mic.state === state) return;
@@ -137,15 +140,16 @@ function setMic(state) {
 }
 
 // hearFrame finds where a sentence starts and ends. Nothing leaves the browser
-// until then, and Venus doesn't listen while thinking or talking.
+// until a pause, and Venus doesn't listen while thinking or talking.
+const PAUSE = 200, LONGEST = 19000;
 function hearFrame({ pcm, level }) {
   if (!mic.on) return;
-  if (mic.hearing || asking || speaking() || Date.now() < speaker.quiet) {
-    if (turnBuffer.frames || turnBuffer.before.length) resetTurn();
-    setMic(speaking() ? 'speaking' : mic.hearing || asking ? 'thinking' : 'follow_up');
+  const t = turnBuffer;
+  if (asking || speaking() || Date.now() < speaker.quiet) {
+    if (t.frames || t.before.length) resetTurn();
+    setMic(speaking() ? 'speaking' : asking ? 'thinking' : 'follow_up');
     return;
   }
-  const t = turnBuffer;
   t.floor = Math.min(level < t.floor ? level : t.floor * 1.01 + 1e-6, .03);
   if (!t.frames) {
     setMic('follow_up');
@@ -154,35 +158,85 @@ function hearFrame({ pcm, level }) {
     t.recent.push(level > Math.max(.012, t.floor * 3.5));
     if (t.recent.length > 6) t.recent.shift();
     if (t.recent.filter(Boolean).length < 4) return;
-    t.frames = t.before; t.before = []; t.voiced = 4; t.silent = 0;
+    t.frames = t.before; t.before = []; t.voiced = 4; t.silent = 0; t.recent = [];
+    mic.note = '';
     setMic('capturing');
     return;
   }
   t.frames.push(pcm);
-  if (level > Math.max(.008, t.floor * 2.5)) { t.voiced++; t.silent = 0; } else t.silent++;
-  const long = t.frames.length * FRAME_MS > 19000;
-  if (t.silent * FRAME_MS < 800 && !long) return;
-  const frames = t.frames, enough = t.voiced * FRAME_MS >= 220;
-  resetTurn();
-  if (enough) understand(frames);
+  const loud = level > Math.max(.008, t.floor * 2.5);
+  t.recent.push(loud);
+  if (t.recent.length > 6) t.recent.shift();
+  // Once a pause is being judged, a click or a breath doesn't end it. A word does.
+  if (loud && (!t.pause || t.recent.filter(Boolean).length >= 3)) {
+    t.voiced++; t.silent = 0;
+    t.pause?.stop.abort();
+    t.pause = null;
+    setMic('capturing');
+  } else t.silent += FRAME_MS;
+  if (t.silent >= PAUSE && !t.pause) {
+    if (t.voiced * FRAME_MS < 220) { if (t.silent >= 800) resetTurn(); return; }
+    t.pause = judge(t.frames);
+  }
+  if (t.pause) settle(t.frames.length * FRAME_MS > LONGEST);
 }
 
-async function understand(frames) {
-  mic.hearing = true;
-  mic.note = '';
-  setMic('thinking');
+const joined = frames => {
   const audio = new Int16Array(frames.length * frames[0].length);
   frames.forEach((f, i) => audio.set(f, i * f.length));
-  let text = '';
-  try {
-    const res = await fetch('/api/hear', { method: 'POST', headers: { 'Content-Type': 'audio/L16' }, body: audio });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'That wasn’t understood. Try again.');
-    text = data.text;
-  } catch (err) { mic.note = err instanceof TypeError ? 'Can’t reach Core. Check that it’s running.' : err.message; }
-  mic.hearing = false;
+  return audio;
+};
+
+// judge asks whether the sentence sounds finished, and starts on its words, so
+// they are ready by the time that is clear. Gemini's ears have a daily limit, so
+// they wait until then.
+function judge(frames) {
+  const p = { stop: new AbortController(), score: app.turns ? null : 1, text: null, wait: 0, hearing: false, frames };
+  if (app.turns) {
+    sendAudio('/api/turn', joined(frames.slice(-249)), p.stop.signal).then(d => { p.score = d.finished; }, () => { p.score = 1; p.plain = true; });
+  }
+  p.hear = () => {
+    p.hearing = true;
+    sendAudio('/api/hear', joined(frames), p.stop.signal).then(d => { p.text = d.text; p.wait = d.wait; }, err => {
+      if (err.name === 'AbortError') return;
+      p.text = '';
+      p.error = err instanceof TypeError ? 'Can’t reach Core. Check that it’s running.' : err.message;
+    });
+  };
+  if (app.ears_local) p.hear();
+  return p;
+}
+
+async function sendAudio(path, audio, signal) {
+  const res = await fetch(path, { method: 'POST', signal, headers: { 'Content-Type': 'audio/L16' }, body: audio });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'That wasn’t understood. Try again.');
+  return data;
+}
+
+// patience is how much silence ends a sentence, in ms.
+function patience(p) {
+  if (!app.turns || p.plain) return p.wait || 800;
+  if (p.score >= .5) return p.wait || 400;
+  return p.wait || p.score < .1 ? 3000 : 2000;
+}
+
+// settle ends the sentence once the silence is long enough.
+function settle(full) {
+  const t = turnBuffer, p = t.pause;
+  if (p.score === null && !full) return;
+  const over = full || t.silent >= patience(p);
+  if (over && !p.hearing) p.hear();
+  if (p.text === null) {
+    if (over) setMic('thinking');
+    return;
+  }
+  if (!over && t.silent < patience(p)) return;
+  const text = p.text;
+  if (p.error) mic.note = p.error;
+  resetTurn();
   renderMic();
-  if (text && mic.on) await ask(text, true);
+  if (text) ask(text, true); else setMic('follow_up');
 }
 
 function renderMic() {

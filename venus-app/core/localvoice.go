@@ -66,10 +66,11 @@ func localSpeech(folder string) *pocketSpeech {
 	s := &pocketSpeech{url: "http://" + pocketAddr, voice: voice}
 	s.start = func() error {
 		cmd := exec.Command(program, "serve", "--host", host, "--port", port)
-		cmd.Env = append(os.Environ(), "HF_HOME="+models, "HF_HUB_DISABLE_TELEMETRY=1")
+		cmd.Env = append(os.Environ(), "HF_HOME="+models, "HF_HUB_DISABLE_TELEMETRY=1", "RAYON_NUM_THREADS=2") // More threads don't start it sooner.
 		if err := cmd.Start(); err != nil {
 			return err
 		}
+		fullSpeed(cmd.Process)
 		go cmd.Wait()
 		s.process.Store(cmd.Process)
 		return nil

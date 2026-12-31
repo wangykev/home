@@ -46,13 +46,15 @@ lights and the door sensor are pretend, on the page's **Room** tab.
 ```sh
 bash voice/get-whisper.sh
 bash voice/get-voice.sh
+bash voice/get-turn.sh
 cd core
 go run . --virtual
 ```
 
 Open <http://127.0.0.1:18100/> in Chrome or Edge and press **Start talking**.
 Every sentence is a request until you press **Stop listening**, without
-“Hey Venus”. Venus doesn't listen while it thinks or talks. Press Esc to skip
+“Hey Venus”. You can stop to think in the middle of one.
+Venus doesn't listen while it thinks or talks. Press Esc to skip
 an answer.
 
 - [Which words use the board](#split-flap-board) is the same as at home.
@@ -68,6 +70,11 @@ an answer.
 - Keys come from `gemini.key`, `gemini2.key`, `gemini-search.key`, `elevenlabs.key` and
   `elevenlabs2.key` in `~/.venus`, unless the variables below are set. Setting
   one to nothing turns it off. Without Gemini, only device and simple board commands work.
+- [Smart Turn](voice/turn/README.md) hears whether a sentence sounds finished.
+  Then 0.4 seconds of silence ends it, otherwise 2 to 3 seconds. Words that need
+  more after them, such as “set a timer for”, also make Venus wait. Talking again
+  before then carries on the same sentence. It needs Python 3.11 or newer.
+  Without it, 0.8 seconds of silence ends most sentences.
 - Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
   a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
   of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is

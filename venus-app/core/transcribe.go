@@ -40,7 +40,14 @@ func whisperWith(model string, extra func(pcm []byte) []string) transcriber {
 			}
 			cmd := exec.CommandContext(ctx, path, append(args, flags...)...)
 			cmd.Stdin = bytes.NewReader(audio)
-			return cmd.Output()
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			if err := cmd.Start(); err != nil {
+				return nil, err
+			}
+			fullSpeed(cmd.Process)
+			err := cmd.Wait()
+			return out.Bytes(), err
 		}
 		// Allow Mac acceleration. A failed local launch can fall back to CPU
 		// within the same deadline, without reopening the mic or resending audio.
