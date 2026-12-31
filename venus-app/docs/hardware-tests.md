@@ -53,26 +53,29 @@ review them. Tell anyone nearby and don't say anything private.
 ## 1. Eve's speed
 
 Eve is a free voice from [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) that
-could replace ElevenLabs. This needs no keys, mic or speaker. It downloads about
-250 MB and needs about 1 GB of free memory.
+could replace ElevenLabs. This needs no keys, mic or speaker, but a 400 MB download and 1 GB of
+free memory.
+
+The first runs, on December 31, paused for about a second in the middle of an answer.
+On Kevin's computer the same pauses came from Eve using every processor core while
+other programs needed one. With one thread they went away. **This second test checks
+that on the Pi**, and whether one core is fast enough. Kevin prefers `smaller`, which
+is the full model in a compressed form. `18m` is a reduced model that sounds different,
+as a fallback if the Pi can't keep up.
 
 ```sh
 scp voice/speak/pi-speed.sh my-pi:
 ssh my-pi bash pi-speed.sh
-ssh my-pi bash pi-speed.sh
-scp my-pi:venus-voice-test/normal.wav my-pi:venus-voice-test/smaller.wav /tmp/
-afplay /tmp/normal.wav
-afplay /tmp/smaller.wav
 ```
 
-The second run shows whether the numbers stay the same. Judge speed by the numbers,
-because the files play smoothly even if the Pi was too slow.
+It takes a few minutes and tests each version with the Pi idle, then with two cores
+kept busy. Send back everything it prints, and say whether Venus was running.
 
-| Playing speed | Likely plan |
+| You see | Good |
 | --- | --- |
-| 1.5x or more, with the longest gap near 0 | Run Eve on the Pi |
-| 1x to 1.5x | Might stutter when the Pi is busy. Test further |
-| Below 1x | Run Eve on another computer |
+| `longest gap` | 0.00 s, idle and busy |
+| `first sound` | Under 0.3 s, with little between the two numbers |
+| `playing speed` | 2x or more when busy |
 
 If it says `Pocket TTS didn't start`, look at `venus-voice-test/server.log` on the Pi.
 Clean up with `ssh my-pi rm -r venus-voice-test pi-speed.sh`.
@@ -304,9 +307,14 @@ personal you said. Send full terminal output to Kevin privately.
 
 | Test | Result | Notes |
 | --- | --- | --- |
-| 1. First run: speed, first sound, longest gap, memory | | |
-| 1. Second run | | |
-| 1. Which sounds better, normal or smaller? | | |
+| 1. December 31, normal | 1.09x and 1.08x, gap 0.07 s | Pi 5, 4 GB. First sound 0.34 and 0.30 s |
+| 1. December 31, smaller | 2.18x and 2.21x, gap 1.13 and 0.87 s | First sound 0.29 and 0.26 s. Sounds the same as normal |
+| 1. Smaller, idle and busy | | |
+| 1. Smaller, 1 thread | | |
+| 1. Smaller, 2 threads | | |
+| 1. Normal, 1 thread | | |
+| 1. 18m, 1 thread | | |
+| 1. Was Venus running? | | |
 | 2a Message on the board | | |
 | 2b Take that down | | |
 | 2c Weather | | |
