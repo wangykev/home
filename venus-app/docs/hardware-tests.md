@@ -9,7 +9,7 @@ unless it says to stop.
 
 | Test | Question | Needs |
 | --- | --- | --- |
-| 1. Eve | Can the Pi speak with the free voice without gaps? | Pi |
+| 1. Eve (done) | Can the Pi speak with the free voice without gaps? | Pi |
 | 2. Board and lights | Does Core control the real ones? | Pi, Home Assistant, board, a light |
 | 3. Hey Venus | Does a spoken request get a spoken answer? | Test 2, ReSpeaker, speaker |
 | 4. Always listening | Does it keep working for hours and after a reboot? | Test 3 |
@@ -46,22 +46,20 @@ Save each key alone in a file on the Pi, then run `chmod 600 ~/.venus/*`.
 | `~/.venus/elevenlabs.key` | ElevenLabs key with only Text to Speech access |
 | `~/.venus/home.key` | Home Assistant access token, made in test 2 |
 
-**Privacy.** What you ask goes to Google as text, and answers go to ElevenLabs. In
+**Privacy.** What you ask goes to Google as text. In
 test 5, Google also gets the sound. Google's free tier may use both and have people
 review them. Tell anyone nearby and don't say anything private.
 
 ## 1. Eve's speed
 
 Eve is a free voice from [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) that
-could replace ElevenLabs. This needs no keys, mic or speaker, but a 400 MB download and 1 GB of
+replaces ElevenLabs on the Pi. This needs no keys, mic or speaker, but a 400 MB download and 1 GB of
 free memory.
 
-The first runs, on December 31, paused for about a second in the middle of an answer.
-On Kevin's computer the same pauses came from Eve using every processor core while
-other programs needed one. With one thread they went away. **This second test checks
-that on the Pi**, and whether one core is fast enough. Kevin prefers `smaller`, which
-is the full model in a compressed form. `18m` is a reduced model that sounds different,
-as a fallback if the Pi can't keep up.
+**Done on December 31.** Eve paused for about a second in the middle of answers when she
+used two or more processor threads, even on an idle Pi. With one thread there were no
+pauses, idle or busy, so Venus now uses `smaller` with one thread. `smaller` is the full
+model in a compressed form. The steps are here in case it needs repeating.
 
 ```sh
 scp voice/speak/pi-speed.sh my-pi:
@@ -106,15 +104,17 @@ It makes a new `gemini.*` folder and checks itself with the mic off. Note the
 
 ### Start Core
 
-On the Pi, in that folder. Leave out the ElevenLabs line if you have no key, and
-change the Home Assistant address if it runs elsewhere.
+On the Pi, in that folder. The first line downloads Eve, about 450 MB. Change the Home
+Assistant address if it runs elsewhere. ElevenLabs is only used if Eve isn't there.
 
 ```sh
+bash voice/get-voice.sh
 mkdir -p data
 (umask 077 && openssl rand -hex 32 > ~/.venus/voice.token)
 export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 export VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key
 export VENUS_ELEVENLABS_KEY_FILE=~/.venus/elevenlabs.key
+export VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"
 export VENUS_HOME_URL=http://127.0.0.1:8123
 export VENUS_HOME_TOKEN_FILE=~/.venus/home.key
 export VENUS_DATA_DIR="$PWD/data"
@@ -162,13 +162,14 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 
 | | Say or do | Expect |
 | --- | --- | --- |
-| a | Hey Venus, what's the capital of France? | A spoken answer. The ring goes blue, purple, then green |
+| a | Hey Venus, what's the capital of France? | A spoken answer in Eve's voice. The ring goes blue, purple, then green |
 | b | Hey Venus, turn on the bedroom light | The light turns on |
 | c | Hey Venus, put dinner at seven on the board | It's on the flaps and Venus stays silent |
 | d | Hey Venus, set a timer for twenty seconds | It chimes when done. "Hey Venus, stop" ends the chime |
 | e | Talk normally after an answer, without "Hey Venus" | Venus ignores you |
 | f | Say "Hey Venus" ten times from across the room | Count how many it hears |
 | g | Hey Venus, turn on the… *(wait a second)* …bedroom light | **It should cut you off.** Live Voice still ends a request after 700 ms of quiet. Test 5 is about fixing this |
+| h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. **Note each `ms since you stopped talking`** |
 
 ## 4. Always listening
 
@@ -309,12 +310,11 @@ personal you said. Send full terminal output to Kevin privately.
 | --- | --- | --- |
 | 1. December 31, normal | 1.09x and 1.08x, gap 0.07 s | Pi 5, 4 GB. First sound 0.34 and 0.30 s |
 | 1. December 31, smaller | 2.18x and 2.21x, gap 1.13 and 0.87 s | First sound 0.29 and 0.26 s. Sounds the same as normal |
-| 1. Smaller, idle and busy | | |
-| 1. Smaller, 1 thread | | |
-| 1. Smaller, 2 threads | | |
-| 1. Normal, 1 thread | | |
-| 1. 18m, 1 thread | | |
-| 1. Was Venus running? | | |
+| 1. Smaller, every core | 2.14x idle, 1.71x busy, gaps 0.92 and 0.02 s | First sound 0.16–0.51 s |
+| 1. **Smaller, 1 thread** | **2.42x idle and busy, no gaps** | First sound 0.32–0.67 s. Venus uses this |
+| 1. Smaller, 2 threads | 2.15x idle, 2.06x busy, gaps 1.39 and 0.50 s | First sound 0.18–0.40 s |
+| 1. Normal, 1 thread | 1.24x idle and busy, no gaps | First sound 0.28–0.52 s |
+| 1. 18m, 1 thread | 7.54x idle, 7.69x busy, no gaps | First sound 0.05–0.10 s |
 | 2a Message on the board | | |
 | 2b Take that down | | |
 | 2c Weather | | |
@@ -331,6 +331,7 @@ personal you said. Send full terminal output to Kevin privately.
 | 3e Ignores other talk | | |
 | 3f Wakes out of 10 | | |
 | 3g Pause cuts you off | | |
+| 3h Long answers: ms since you stopped talking, and any gaps | | |
 | 4a Core restart | | |
 | 4b Hours on, and false wakes | | |
 | 4c Reboot | | |

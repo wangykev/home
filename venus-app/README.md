@@ -805,6 +805,12 @@ speaker should be plugged into the ReSpeaker. For another output, add
 ID to change voices. Without a key, credit or a working speaker, answers still
 appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
 
+Eve, a free voice that runs on the Pi, can speak instead with `--venus`. Run
+`bash voice/get-voice.sh` in the Pi folder once, which downloads about 450 MB, and
+start Core with `VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"`. `VENUS_SPEECH=elevenlabs`
+goes back to ElevenLabs. Eve gets the first phrase by itself, so she starts sooner, and
+makes the rest while she talks. `core/pieces.go` does that.
+
 #### Ask the running Core
 
 `chat.sh` can only talk. With `--venus`, Voice sends what it heard to a running

@@ -65,7 +65,7 @@ func localSpeech(folder string) *pocketSpeech {
 	host, port, _ := strings.Cut(pocketAddr, ":")
 	s := &pocketSpeech{url: "http://" + pocketAddr, voice: voice}
 	s.start = func() error {
-		cmd := exec.Command(program, "serve", "--host", host, "--port", port)
+		cmd := exec.Command(program, "serve", "--host", host, "--port", port, "--quantize")                    // Sounds the same, and is twice as fast on a Pi.
 		cmd.Env = append(os.Environ(), "HF_HOME="+models, "HF_HUB_DISABLE_TELEMETRY=1", "RAYON_NUM_THREADS=1") // One worker kept Pi 5 playback gap-free under load.
 		if err := cmd.Start(); err != nil {
 			return err
@@ -76,6 +76,22 @@ func localSpeech(folder string) *pocketSpeech {
 		return nil
 	}
 	return s
+}
+
+// voiceFromEnv picks what speaks through the Pi's speaker. VENUS_LOCAL_SPEECH_DIR
+// is the folder get-voice.sh made. VENUS_SPEECH=elevenlabs overrules it.
+func voiceFromEnv() speechSynthesizer {
+	folder := os.Getenv("VENUS_LOCAL_SPEECH_DIR")
+	if folder == "" || os.Getenv("VENUS_SPEECH") == "elevenlabs" {
+		return speechFromEnv()
+	}
+	v := localSpeech(folder)
+	if v == nil {
+		log.Print("VENUS_LOCAL_SPEECH_DIR has no voice in it. Run voice/get-voice.sh. Using ElevenLabs if it has a key.")
+		return speechFromEnv()
+	}
+	go v.warm()
+	return v
 }
 
 func (s *pocketSpeech) healthy(ctx context.Context) bool {
@@ -142,6 +158,15 @@ func (s *pocketSpeech) ask(ctx context.Context, text string) (*http.Response, er
 }
 
 func (s *pocketSpeech) Synthesize(ctx context.Context, text string) (io.ReadCloser, error) {
+	parts := pieces(text)
+	first, err := s.piece(ctx, parts[0])
+	if err != nil {
+		return nil, err
+	}
+	return &joined{ctx: ctx, open: s.piece, now: first, rest: parts[1:]}, nil
+}
+
+func (s *pocketSpeech) piece(ctx context.Context, text string) (io.ReadCloser, error) {
 	res, err := s.ask(ctx, text)
 	if err != nil && ctx.Err() == nil {
 		if err = s.ready(ctx); err == nil {
@@ -162,7 +187,7 @@ func (s *pocketSpeech) Synthesize(ctx context.Context, text string) (io.ReadClos
 		res.Body.Close()
 		return nil, localVoiceFailed
 	}
-	return &slower{from: body, close: res.Body.Close}, nil
+	return trim(&slower{from: body, close: res.Body.Close}, pauseAfter(text)), nil
 }
 
 // skipHeader reads up to the sound in a WAV stream of mono S16_LE at 24 kHz.

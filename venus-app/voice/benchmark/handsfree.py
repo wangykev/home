@@ -28,13 +28,15 @@ class HandsFree:
         self.decode = submit
         self.pending = None
         self.turn = None
+        self.stopped = 0  # When the last request ended, after its closing pause.
         self.transcripts = 0
 
     def submit(self, turn, pcm):
         if self.pending is not None:
             raise RuntimeError("Previous transcription still running")
         self.turn = turn
-        self.deadline = monotonic() + 45
+        self.stopped = monotonic()
+        self.deadline = self.stopped + 45
         self.pending = self.decode(pcm)
 
     def online(self, session):
@@ -170,7 +172,10 @@ class HandsFree:
                     self.sound = self.play()
                 except OSError as error:
                     problem = f"could not open the speaker ({type(error).__name__})"
-                print(f"       VOICE      first audio after {1000 * (monotonic() - self.asked):.0f} ms", flush=True)
+                pause = session.config["speech"]["silence_timeout_ms"]
+                total = pause + 1000 * (monotonic() - self.stopped)
+                print(f"       VOICE      first audio after {1000 * (monotonic() - self.asked):.0f} ms"
+                      f"  ·  {total:.0f} ms since you stopped talking", flush=True)
             if self.sound:
                 self.sound.feed(pcm)
             self.received += len(pcm)

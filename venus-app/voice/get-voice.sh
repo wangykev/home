@@ -19,14 +19,17 @@ case "$(uname -s)-$(uname -m)" in
         sha=ca370c546733156a4eefddab9755f0e10579f899cd43eafd966335b786f5445a ;;
     *) echo "Pocket TTS has no program for this system." >&2; exit 1 ;;
 esac
-if ! ls pocket-tts*/pocket-tts pocket-tts*/pocket-tts.exe >/dev/null 2>&1; then
+# Only one of the two names exists on each system.
+find_program() { find . -path './pocket-tts*/pocket-tts' -type f -o -path './pocket-tts*/pocket-tts.exe' -type f; }
+if [[ -z $(find_program) ]]; then
     tmp=$(mktemp "$name.XXXXXXXX")
     trap 'rm -f "$tmp"' EXIT
     curl --fail --location --proto '=https' --retry 2 --output "$tmp" "$release/$name"
     printf '%s  %s\n' "$sha" "$tmp" | shasum -a 256 -c -
     case $name in *.zip) unzip -oq "$tmp" ;; *) tar xzf "$tmp" ;; esac
 fi
-program=$(ls pocket-tts*/pocket-tts pocket-tts*/pocket-tts.exe 2>/dev/null | head -n 1)
+program=$(find_program)
+program=${program%%$'\n'*}
 mkdir -p models
 # The first sentence downloads the model and the voice.
 HF_HOME="$PWD/models" "$program" generate --quiet --voice "${VENUS_LOCAL_VOICE:-eve}" \
