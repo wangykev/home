@@ -134,6 +134,13 @@ follow-up when playback finishes. A `reset` or new `ask` during speech stops it.
 Voice drops audio for a turn it has already cancelled. When playback ends, Voice
 sends `{"type":"played","session_id":"…"}`, so the page can show that it is listening again.
 
+### Getting the voice ready
+
+Voice sends `{"type":"heard","session_id":"…"}` when a question ends, before it is
+turned into words. Core then connects to ElevenLabs without sending anything, and hangs
+up after 15 seconds if no answer needs it. No `ask` has to follow. A Core from before
+this closes the connection, so update Core first.
+
 ## The running Core
 
 The normal Core takes this same text connection on `/ws/voice`, chosen by the

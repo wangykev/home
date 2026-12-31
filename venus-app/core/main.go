@@ -110,7 +110,7 @@ func main() {
 	} else if len(os.Args) == 2 && os.Args[1] == "--virtual" {
 		p = virtualPanel()
 		var helpers []interface{ stop() } // Programs that end with Core.
-		if v, ok := p.mouth.(*pocketSpeech); ok {
+		if v, ok := p.mouth.(interface{ stop() }); ok {
 			helpers = append(helpers, v)
 		}
 		if s, ok := p.player.(*spotifyPlayer); ok {

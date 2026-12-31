@@ -104,7 +104,8 @@ an answer.
 - Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
   a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
   of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is
-  downloaded the first time. `VENUS_SPEECH=elevenlabs` uses ElevenLabs instead.
+  downloaded the first time. `VENUS_SPEECH=elevenlabs` uses ElevenLabs instead, and
+  `VENUS_SPEECH=both` makes this voice [the backup](#spoken-answers).
   With neither, the browser's own voice reads answers. The model and voices are
   by Kyutai, licensed CC BY 4.0. Voices from other sets can have other licenses.
 - The room resets when Core stops. Welcoming guests at the door is a Home
@@ -149,7 +150,7 @@ behind a message on the board.
 | `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
 | `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board and devices are off |
 | `VENUS_VOICE_TOKEN` | 64 lowercase hex characters, the same for Voice. Without it, Voice can't connect |
-| `VENUS_ELEVENLABS_KEY_FILE` | File with the ElevenLabs key for [spoken answers](#spoken-answers). Without it, answers are text only. `VENUS_ELEVENLABS_BACKUP_KEY_FILE` and `VENUS_ELEVENLABS_VOICE` work here too |
+| `VENUS_ELEVENLABS_KEY_FILE` | File with the ElevenLabs key for [spoken answers](#spoken-answers). Without it, answers are text only. `VENUS_ELEVENLABS_BACKUP_KEY_FILE`, `VENUS_ELEVENLABS_VOICE` and `VENUS_ELEVENLABS_SPEED` work here too |
 | `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
 | `VENUS_DATA_DIR` | Folder where Core keeps the [home bar](#home-bar) and the conversation. Defaults to the one systemd provides |
 | `VENUS_WEB_PASSWORD_FILE` | File with the panel password, 8 characters or more |
@@ -811,14 +812,25 @@ Answers then play in Jessica's voice, and their text goes to ElevenLabs. The
 speaker should be plugged into the ReSpeaker. For another output, add
 `--speaker NAME` to both commands (`aplay -L` lists names). Use
 `--speaker none` for text only. Set `VENUS_ELEVENLABS_VOICE` to another voice
-ID to change voices. Without a key, credit or a working speaker, answers still
-appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
+ID to change voices. Core plays it 11% faster than ElevenLabs makes it, at the same
+pitch. `VENUS_ELEVENLABS_SPEED` changes that, from `1` (its own speed) to `1.5`. Without
+a key, credit or a working speaker, answers still appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
 
-Eve, a free voice that runs on the Pi, can speak instead with `--venus`. Run
-`bash voice/get-voice.sh` in the Pi folder once, which downloads about 450 MB, and
-start Core with `VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"`. `VENUS_SPEECH=elevenlabs`
-goes back to ElevenLabs. Eve gets the first phrase by itself, so she starts sooner, and
-makes the rest while she talks. `core/pieces.go` does that.
+With `--venus`, Eve speaks. She is a free voice that runs on the Pi, so answers stay on
+it. Run `bash voice/get-voice.sh` in the Pi folder once, which downloads about 450 MB, and
+start Core with `VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"`. She gets the first phrase by
+itself, so she starts sooner, and makes the rest while she talks (`core/pieces.go`). Core
+also uses a slightly shortened copy of her voice, which wastes less time on silence
+(`core/quickvoice.go`). She plays 10% faster than she's made, which `VENUS_LOCAL_SPEED`
+changes, from `1` to `1.5`.
+
+`VENUS_SPEECH=elevenlabs` uses only ElevenLabs. With `VENUS_SPEECH=both`, Core connects to
+ElevenLabs as soon as you stop talking and both voices make every answer. If ElevenLabs
+fails or isn't heard within 0.21 seconds, Eve says all of it, or whichever of them is ready
+first. Core's log says when Eve answered (`core/backup.go`).
+
+ElevenLabs' docs say its default voices, including Jessica, expire on December 31, 2026.
+Free accounts can't use the Infinity voices that replace them through the API.
 
 #### Ask the running Core
 

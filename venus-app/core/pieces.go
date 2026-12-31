@@ -15,8 +15,9 @@ import (
 const (
 	firstWords  = 5 // Fewer could end before the next piece is ready.
 	quietLevel  = 200
+	breathLevel = 500 // Before the first word. Faint breaths are cut too.
 	quietBlock  = 160 // 10 ms at 16 kHz.
-	leadKept    = 6   // Blocks before the first sound, for soft consonants.
+	leadKept    = 3   // Blocks before the first sound, for soft consonants.
 	commaPause  = 120 * time.Millisecond
 	periodPause = 350 * time.Millisecond
 )
@@ -133,10 +134,13 @@ func (t *trimmed) Read(p []byte) (int, error) {
 }
 
 func (t *trimmed) take(block []byte) {
-	loud := false
+	loud, level := false, quietLevel
+	if !t.started {
+		level = breathLevel
+	}
 	for i := 0; i < len(block); i += 2 {
 		v := int(int16(binary.LittleEndian.Uint16(block[i:])))
-		loud = loud || v > quietLevel || v < -quietLevel
+		loud = loud || v > level || v < -level
 	}
 	switch {
 	case loud:

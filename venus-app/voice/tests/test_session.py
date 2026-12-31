@@ -303,6 +303,7 @@ def test_chat_sends_only_final_text_and_waits_for_matching_answer(make_session, 
     def ask(prompt):
         speak(s)
         turn = finish(s)
+        assert json.loads(wire.take()) == {"type": "heard", "session_id": turn}
         assert wire.take() is None
         future.set_result((prompt, 100, 0, 0))
         whisper.feed(s, QUIET)
@@ -370,7 +371,7 @@ def spoken(make_session):
     turn = finish(s)
     future.set_result(("Name a city", 100, 0, 0))
     whisper.feed(s, QUIET)
-    wire.take()
+    assert [json.loads(wire.take())["type"] for _ in range(2)] == ["heard", "ask"]
     wire.receive(json.dumps(dict(type="done", session_id=turn, answer="Paris", speech=True)))
     whisper.feed(s, QUIET)
     assert s.state == "SPEAKING" and not sounds

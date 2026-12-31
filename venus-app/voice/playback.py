@@ -13,6 +13,9 @@ from main import SAMPLE_RATE
 
 # The ReSpeaker can cancel echo only from sound that it plays itself.
 DEFAULT_SPEAKER = "plughw:CARD=Array,DEV=0"
+# In microseconds. By itself, aplay waits for half a second of sound. Eve needs some in
+# reserve, because she can fall up to 0.06 seconds behind at the start.
+PROMPT = ["--buffer-time=500000", "--period-time=20000", "--start-delay=120000"]
 
 
 class Playback:
@@ -23,7 +26,7 @@ class Playback:
         self.failed = False
         # Raises FileNotFoundError without alsa-utils.
         self.child = subprocess.Popen(
-            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "1"],
+            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "1", *PROMPT],
             stdin=subprocess.PIPE)
         self.thread = Thread(target=self._write, name="venus-speaker", daemon=True)
         self.thread.start()

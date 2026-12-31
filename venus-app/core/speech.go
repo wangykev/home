@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,6 +37,27 @@ var reasonPattern = regexp.MustCompile("^[a-z0-9_]{1,64}$")
 // elevenLabs uses v4 Turbo, which ElevenLabs documents only over this WebSocket.
 type elevenLabs struct {
 	url, key, voice string
+	spare           *spareLine // nil connects only once there is an answer.
+	speed           float64    // 0 and 1 leave the voice as it is.
+}
+
+// Both voices play a bit quicker than they speak by themselves.
+const (
+	jessicaSpeed = 1.11
+	eveSpeed     = 1.1
+)
+
+func speedFromEnv(variable string, usual float64) float64 {
+	value := os.Getenv(variable)
+	if value == "" {
+		return usual
+	}
+	speed, err := strconv.ParseFloat(value, 64)
+	if err != nil || !(speed >= 1 && speed <= 1.5) {
+		fmt.Fprintf(os.Stderr, "%s must be from 1 to 1.5. Using %v.\n", variable, usual)
+		return usual
+	}
+	return speed
 }
 
 // speechFromEnv returns nil without a key, and replies stay as text. A backup
@@ -57,12 +80,13 @@ func speechFromEnv() speechSynthesizer {
 		fmt.Fprintln(os.Stderr, "VENUS_ELEVENLABS_VOICE must be a voice ID. Speech is off.")
 		return nil
 	}
+	speed := speedFromEnv("VENUS_ELEVENLABS_SPEED", jessicaSpeed)
 	if len(keys) == 1 {
-		return elevenLabs{elevenURL, keys[0], voice}
+		return elevenLabs{elevenURL, keys[0], voice, &spareLine{}, speed}
 	}
 	r := &rotatingSpeech{}
 	for _, key := range keys {
-		r.keys = append(r.keys, elevenLabs{elevenURL, key, voice})
+		r.keys = append(r.keys, elevenLabs{elevenURL, key, voice, &spareLine{}, speed})
 	}
 	return r
 }
@@ -79,6 +103,8 @@ type rotatingSpeech struct {
 func keyRefused(err error) bool {
 	return errors.Is(err, noSpeechCredit) || errors.Is(err, speechDenied)
 }
+
+func (r *rotatingSpeech) prepare() { r.keys[r.current.Load()].prepare() }
 
 func (r *rotatingSpeech) Synthesize(ctx context.Context, text string) (io.ReadCloser, error) {
 	first := int(r.current.Load())
@@ -114,10 +140,118 @@ func (r *rotatingSpeech) Synthesize(ctx context.Context, text string) (io.ReadCl
 	return nil, refusal
 }
 
+// spareFor is how long an unused connection is kept. ElevenLabs closes it at 20
+// seconds.
+const spareFor = 15 * time.Second
+
+// spareLine holds one connection opened before the answer was known, which
+// takes 0.1 to 0.7 seconds.
+type spareLine struct {
+	mu   sync.Mutex
+	next *spareCall
+}
+
+type spareCall struct {
+	done chan struct{} // Closed once conn or err is set.
+	conn *websocket.Conn
+	err  error
+	old  *time.Timer
+}
+
+func (c *spareCall) hangUp() {
+	<-c.done
+	if c.conn != nil {
+		c.conn.Close()
+	}
+}
+
+// prepare connects in the background. It sends no text and uses no credits.
+func (e elevenLabs) prepare() {
+	if e.spare == nil {
+		return
+	}
+	e.spare.mu.Lock()
+	defer e.spare.mu.Unlock()
+	if e.spare.next != nil {
+		return
+	}
+	call := &spareCall{done: make(chan struct{})}
+	e.spare.next = call
+	call.old = time.AfterFunc(spareFor, func() {
+		if e.spare.take(call) {
+			call.hangUp()
+		}
+	})
+	go func() {
+		call.conn, call.err = e.dial(context.Background())
+		close(call.done)
+	}()
+}
+
+// take claims call, or reports that something else has.
+func (s *spareLine) take(call *spareCall) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if call == nil || s.next != call {
+		return false
+	}
+	s.next = nil
+	call.old.Stop()
+	return true
+}
+
+// prepared returns the spare connection, waiting for it if it's still being
+// made, or nil when there is none that works.
+func (e elevenLabs) prepared(ctx context.Context) *websocket.Conn {
+	if e.spare == nil {
+		return nil
+	}
+	e.spare.mu.Lock()
+	call := e.spare.next
+	e.spare.mu.Unlock()
+	if !e.spare.take(call) {
+		return nil
+	}
+	select {
+	case <-call.done:
+		return call.conn
+	case <-ctx.Done():
+		go call.hangUp()
+		return nil
+	}
+}
+
 func (e elevenLabs) Synthesize(ctx context.Context, text string) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if c := e.prepared(ctx); c != nil {
+		if s, err := e.say(ctx, c, text); err == nil {
+			// The connection may have died unnoticed, so make sure it answers.
+			for len(s.left) == 0 && s.err == nil {
+				s.next()
+			}
+			if len(s.left) > 0 || !errors.Is(s.err, speechFailed) {
+				return s, nil
+			}
+			s.Close()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c, err := e.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s, err := e.say(ctx, c, text)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (e elevenLabs) dial(ctx context.Context) (*websocket.Conn, error) {
 	query := url.Values{"model_id": {"eleven_v4_turbo"}, "output_format": {"pcm_16000"}}
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, Proxy: http.ProxyFromEnvironment}
 	c, res, err := dialer.DialContext(ctx, e.url+"?"+query.Encode(), http.Header{"xi-api-key": {e.key}})
@@ -134,10 +268,22 @@ func (e elevenLabs) Synthesize(ctx context.Context, text string) (io.ReadCloser,
 		return nil, speechFailed
 	}
 	c.SetReadLimit(4 << 20)
+	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if c.WriteJSON(map[string]any{"voices": []string{e.voice}}) != nil {
+		c.Close()
+		return nil, speechFailed
+	}
+	return c, nil
+}
+
+// say sends the text over c, which the stream then owns.
+func (e elevenLabs) say(ctx context.Context, c *websocket.Conn, text string) (*elevenStream, error) {
 	s := &elevenStream{ctx: ctx, conn: c, stop: context.AfterFunc(ctx, func() { c.Close() })}
+	if e.speed > 1 {
+		s.tempo = &tempo{speed: e.speed}
+	}
 	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	for _, m := range []any{
-		map[string]any{"voices": []string{e.voice}},
 		map[string]any{"inputs": []any{map[string]any{"text": text, "voice_id": e.voice, "new_turn": false}}},
 		map[string]any{"close_socket": true},
 	} {
@@ -159,6 +305,7 @@ type elevenStream struct {
 	left []byte
 	err  error
 
+	tempo   *tempo      // nil keeps the speed.
 	refused func(error) // Set when another key can take over.
 }
 
@@ -204,6 +351,9 @@ func (s *elevenStream) next() {
 		s.err = fmt.Errorf("%w (%s)", speechDenied, m.Error)
 	default:
 		s.left = m.Audio
+		if s.tempo != nil {
+			s.left = s.tempo.push(m.Audio, m.Final)
+		}
 		if m.Final {
 			s.err = io.EOF
 		}

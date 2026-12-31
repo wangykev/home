@@ -68,7 +68,7 @@ async function playSpeech(text, gen) {
       const node = speaker.ctx.createBufferSource();
       node.buffer = buffer;
       node.connect(speaker.ctx.destination);
-      const at = Math.max(speaker.ctx.currentTime + .08, speaker.end);
+      const at = Math.max(speaker.ctx.currentTime + .12, speaker.end);
       node.start(at);
       speaker.end = at + buffer.duration;
       speaker.nodes.add(node);

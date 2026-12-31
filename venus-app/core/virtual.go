@@ -371,6 +371,7 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	prepare(p.mouth)
 	text, err := p.ears(ctx, pcm)
 	if r.Context().Err() != nil {
 		return
@@ -417,10 +418,14 @@ func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 		defer audio.Close()
 	}
 	started := false
-	batch := make([]byte, 3200)
+	batch := make([]byte, speechBatch)
 	for total := 0; err == nil && total < maxSpeech; {
 		var n int
-		n, err = io.ReadFull(audio, batch)
+		size := speechBatch
+		if total < speechBatch {
+			size = firstBatch
+		}
+		n, err = io.ReadFull(audio, batch[:size])
 		n -= n % 2
 		total += n
 		if n == 0 {
@@ -502,11 +507,11 @@ func useKeyFiles(folder string) {
 }
 
 // virtualVoice prefers the free voice, so trying things out costs no credits.
+// local means that answers stay on this computer.
 func virtualVoice(folder, choice string, paid speechSynthesizer) (voice speechSynthesizer, local bool) {
-	if v := localSpeech(folder); v != nil && choice != "elevenlabs" {
-		return v, true
-	}
-	return paid, false
+	voice = pickVoice(choice, "local", paid, localSpeech(folder))
+	_, local = voice.(*pocketSpeech)
+	return voice, local
 }
 
 func virtualPanel() *panel {
@@ -528,9 +533,7 @@ func virtualPanel() *panel {
 	}
 	c.videos = youtubeFinder(youtubeSearchURL, keyFromEnv("VENUS_YOUTUBE_KEY_FILE"))
 	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
-	if v, ok := c.mouth.(*pocketSpeech); ok {
-		go v.warm()
-	}
+	warmUp(c.mouth)
 	if j := smartTurn(".."); j != nil {
 		c.turns = func(_ context.Context, pcm []byte) (float64, error) { return j.score(pcm) }
 		go j.warm()

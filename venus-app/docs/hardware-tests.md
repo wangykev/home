@@ -153,6 +153,9 @@ It should be plugged into the ReSpeaker. Nothing else may be using the mic.
 .venv/bin/python -B voice/playback.py --chime
 ```
 
+Both should sound clean. The player now starts after 0.12 seconds of sound instead of
+half a second, so listen for clicks or a stutter at the start.
+
 Then open the mic for a minute at a time.
 
 ```sh
@@ -169,7 +172,7 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 | e | Talk normally after an answer, without "Hey Venus" | Venus ignores you |
 | f | Say "Hey Venus" ten times from across the room | Count how many it hears |
 | g | Hey Venus, turn on the… *(wait a second)* …bedroom light | **It should cut you off.** Live Voice still ends a request after 700 ms of quiet. Test 5 is about fixing this |
-| h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. **Note each `ms since you stopped talking`** |
+| h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. No first word is cut off. **Note each `ms since you stopped talking`** |
 
 ## 4. Always listening
 

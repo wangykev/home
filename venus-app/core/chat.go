@@ -29,6 +29,7 @@ type chatEvent struct {
 
 const ringCheck = 300 * time.Millisecond
 const speechBatch = 3200             // 100 ms, under Voice's 4096-byte message limit.
+const firstBatch = 640               // 20 ms, so the first sound doesn't wait for more.
 const maxShown = 3000                // Bytes of an answer Voice prints, under the same limit. All of it is spoken.
 const maxSpeech = 4 * 60 * 16000 * 2 // Four minutes, longer than any allowed answer.
 
@@ -45,7 +46,11 @@ func speak(ctx context.Context, c *websocket.Conn, voice speechSynthesizer, id, 
 		batch := make([]byte, speechBatch)
 		for total := 0; err == nil && total < maxSpeech; {
 			var n int
-			n, err = io.ReadFull(audio, batch)
+			size := speechBatch
+			if total < speechBatch {
+				size = firstBatch
+			}
+			n, err = io.ReadFull(audio, batch[:size])
 			n -= n % 2
 			total += n
 			if n > 0 {
@@ -209,6 +214,10 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 			l.watch(voiceIdle, false)
 			continue
 		}
+		if m.Type == "heard" { // The question is still being turned into words.
+			prepare(voice)
+			continue
+		}
 		if m.Type == "played" {
 			if m.ID == last { // Otherwise it's about an earlier answer.
 				l.watch(voiceFollowUp, false)
@@ -223,6 +232,7 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 		reply := make(map[string]any)
 		reply["session_id"] = m.ID
 		l.watch(voiceThinking, false)
+		prepare(voice)
 		answer, quiet, err := l.ask(ctx, m.Text, m.Reason == "follow_up")
 		if ctx.Err() != nil {
 			return

@@ -42,7 +42,7 @@ func TestTrim(t *testing.T) {
 	all := slices.Concat(silence(500), sound(100), silence(400), sound(100), silence(450))
 	for _, from := range []io.Reader{bytes.NewReader(all), iotest.OneByteReader(bytes.NewReader(all))} {
 		got, err := io.ReadAll(trim(io.NopCloser(from), commaPause))
-		want := slices.Concat(silence(60), sound(100), silence(400), sound(100), silence(120))
+		want := slices.Concat(silence(30), sound(100), silence(400), sound(100), silence(120))
 		if err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%d ms, want %d, %v", len(got)/32, len(want)/32, err)
 		}
@@ -79,5 +79,22 @@ func TestVoiceFromEnv(t *testing.T) {
 	t.Setenv("VENUS_LOCAL_SPEECH_DIR", t.TempDir())
 	if voiceFromEnv() != nil {
 		t.Error("an empty folder has no voice")
+	}
+}
+
+func TestPickVoice(t *testing.T) {
+	online, local := elevenLabs{key: "k"}, &pocketSpeech{}
+	both := func(v speechSynthesizer) bool {
+		b, ok := v.(*backedSpeech)
+		return ok && b.first == online && b.backup == local
+	}
+	if !both(pickVoice("", "both", online, local)) || !both(pickVoice("both", "local", online, local)) || !both(pickVoice("typo", "both", online, local)) {
+		t.Error("not both")
+	}
+	if pickVoice("", "local", online, local) != local || pickVoice("local", "both", online, local) != local || pickVoice("", "both", nil, local) != local {
+		t.Error("not local")
+	}
+	if pickVoice("elevenlabs", "both", online, local) != online || pickVoice("", "both", online, nil) != online || pickVoice("both", "both", nil, nil) != nil {
+		t.Error("not online")
 	}
 }

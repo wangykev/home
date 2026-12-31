@@ -38,6 +38,8 @@ class HandsFree:
         self.stopped = monotonic()
         self.deadline = self.stopped + 45
         self.pending = self.decode(pcm)
+        if self.chat:
+            self.chat.send(turn, "heard")  # Core gets its voice ready meanwhile.
 
     def online(self, session):
         """Follow the current connection. A change drops the turn, never replays it."""
