@@ -241,7 +241,7 @@ func (p *panel) settle(ctx context.Context, x *exchange, text, answer string) (s
 func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (string, error) {
 	think := func(style string) (string, error) { return p.think(ctx, x, text, style, true) }
 	if p.home == nil {
-		answer, err := think("")
+		answer, err := think(p.musicStyle() + p.tvStyle())
 		if err != nil || x.live {
 			return answer, err
 		}
@@ -276,6 +276,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 	if p.room != nil {
 		style += roomStyle
 	}
+	style += p.musicStyle() + p.tvStyle()
 	answer, err := think(style)
 	if err != nil {
 		// Without Gemini, Home Assistant's own reason is the useful one.
@@ -449,6 +450,10 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 		x.Answer, x.To = p.aboutHearing(), "speak"
 		return nil
 	}
+	if said, ok, err := p.music(ctx, x); ok {
+		x.Answer, x.To = said, "speak"
+		return err
+	}
 	r := decide(x.Question)
 	x.toBoard = r.board
 	if r.board || r.kind == routeClear || r.kind == routeTakeDown || r.kind == routeRead {
@@ -556,6 +561,18 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 			say(said)
 		}
 		return nil
+	}
+	if r.board && r.kind == routeAnswer {
+		if a, ok := p.musicSays(r.text); ok && a.do == "what" || p.player != nil && theSong[commandWords(r.text).keys()] {
+			now := p.player.now()
+			if now.Title == "" {
+				say("Nothing is playing.")
+				return nil
+			}
+			lines, _ := fitBoard(now.name())
+			x.Answer = now.name()
+			return put(lines)
+		}
 	}
 	if r.board && r.kind == routeAnswer && theTimer[commandWords(r.text).keys()] {
 		_, err := obey("TIMER: SHOW")

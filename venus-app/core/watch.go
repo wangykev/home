@@ -65,6 +65,13 @@ func (h *hub) wakeLocked() {
 	}
 }
 
+// wake sends pages the newest state without an entry in the log.
+func (h *hub) wake() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.wakeLocked()
+}
+
 func (h *hub) log(level, format string, args ...any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

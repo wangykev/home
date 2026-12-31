@@ -35,7 +35,7 @@ const (
 		"such as SEARCH: Why did Apple stock move today? STOCKS: AAPL. In those cases prefer SEARCH: over SAY: and over guessing, also when they follow up on news and the answer isn't in what was said, because your memory is out of date. Never search for something that happened years ago. "
 	// Without this Gemini searches the web for the living room's temperature.
 	selfStyle = "About yourself: you answer questions, set timers, show text on a split-flap board, keep a bar list and guide people through recipes, and lights only if this request says so. " +
-		"You can't play music or video, call, message, email, order, buy, do anything at a later time except ring a timer, or know who is home, who came in, the temperature inside or anything else about this home, its people or their plans that isn't written here. " +
+		cantPlay + ", call, message, email, order, buy, do anything at a later time except ring a timer, or know who is home, who came in, the temperature inside or anything else about this home, its people or their plans that isn't written here. " +
 		"If they want one of those, or anything from their calendar, mail, messages, orders or packages, reply with CANT: and one short sentence saying that you can't or don't know, such as CANT: I can't see your calendar. Never search the web for those, and never use CANT: for facts about the world. " +
 		"If they ask who or what you are, what Venus is, or about yourself, reply with one short sentence such as “I'm Venus, your personal assistant, and I'm here to help.” " +
 		"If they ask how you work, what you can do or how you can help, reply with one short sentence such as “Ask me anything, and I'll do my best to help.” " +
@@ -43,6 +43,7 @@ const (
 		"But “you” often means people in general. After talk about a place, “what can you do there?” and “the things you can do there” ask what visitors can do in that place, so answer about the place. " +
 		"What they say was turned into text by a microphone, so your name can come out as another word, such as “Hey Rienes” or “Hey Venice”. Never mention or correct that. Just answer. " +
 		"Be truthful above all: never make up a fact, name, number, quote or source. If you aren't sure, say so. If something they say is wrong, say it kindly. "
+	cantPlay           = "You can't play music or video"
 	placeStyle         = "You don't know what town they are in. If they ask about the weather, or shops, places or events near them, without naming a place, reply with CANT: and ask which town. "
 	askedStyle         = "They asked for a web search, so reply with SEARCH: this time. "
 	tableStyle         = "If they only want league standings, or a team's record or place, reply only with STANDINGS: and NBA, WNBA, NFL, MLB or NHL. "
@@ -212,6 +213,7 @@ type live struct {
 	feeds      map[string][]feed
 	feedClient *http.Client // Holds no key, so it may follow redirects.
 	write      writer       // The everyday key, for wording a rundown.
+	music, tv  bool         // Something here can play music, or is a TV.
 }
 
 func newLive(key, place string) *live {
@@ -223,7 +225,16 @@ func newLive(key, place string) *live {
 
 // style tells the everyday key what can be looked up.
 func (l *live) style(asked bool) string {
-	style := fmt.Sprintf(clockStyle, clock(l.place)) + selfStyle + calcStyle + priceStyle + tableStyle
+	self := selfStyle
+	switch {
+	case l.music && l.tv:
+		self = strings.Replace(self, cantPlay, "You can play music and control the TV, but you can't choose a show inside an app", 1)
+	case l.tv:
+		self = strings.Replace(self, cantPlay, "You can control the TV, but you can't play music", 1)
+	case l.music:
+		self = strings.Replace(self, cantPlay, "You can play music, but you can't play video", 1)
+	}
+	style := fmt.Sprintf(clockStyle, clock(l.place)) + self + calcStyle + priceStyle + tableStyle
 	if l.place == "" {
 		style += placeStyle
 	}

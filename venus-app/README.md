@@ -63,6 +63,29 @@ an answer.
   Other colors become the nearest of these. The page can pick any color.
 - Clicking a light or the door is like using the switch or moving the door.
   Venus can say whether the door is open, but a sensor can't open it.
+- “Play Yellow by Coldplay”, “pause”, “next song”, “turn it up” and “what song is
+  this?” control the music. It stops only when someone asks for that, so other
+  questions leave it on, and it gets quieter while you or Venus talk. Without
+  Spotify the player is pretend, and plays a made-up tune under any name.
+- For real music, run `bash voice/get-spotify.sh`, which downloads
+  [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own
+  player. It needs Premium. Save its [API key](https://developer.spotify.com/dashboard/soloist)
+  in `~/.venus/soloist.key`. To look songs up, create an app in the
+  [dashboard](https://developer.spotify.com/dashboard) for the Web API and save its
+  client ID and secret in `spotify.id` and `spotify.secret` beside it. Any redirect
+  address works, such as `http://127.0.0.1:18100/unused`, because nobody signs in
+  there. Restart Core, then pick “Venus” in the Spotify app's list of devices once.
+  `VENUS_COUNTRY` is `US` unless set. Each Soloist build works for 90 days.
+  Song titles are part of the conversation, which goes to Gemini. Spotify's
+  policy doesn't allow voice control without its permission.
+- “That's the wrong song”, “not that one” or “no, the one by Adele” corrects a song.
+  Venus takes into account what you asked for and what it already tried, then
+  plays another or asks which of up to three you meant. Answer with “the second
+  one” or “the Adele one”.
+- “Turn on the TV”, “open Netflix”, “play cat videos on YouTube”, “pause the TV” and
+  “turn the TV down” control a pretend TV with the limits of a real one. “Pause” and
+  “turn it down” are for whichever of the TV and the music makes sound, and if both
+  do, for the one used last. [Connect the real TV](#tv) when it's there.
 - Whisper turns speech into text on this computer. It needs `whisper-cli` on
   the PATH (`scoop install whisper-cpp` on Windows, `brew install whisper-cpp`
   on a Mac). `VENUS_WHISPER_MODEL` picks another model. Without Whisper,
@@ -332,6 +355,29 @@ when Gemini suggests one. It looks at each device after a command, because Home
 Assistant reports success for a light with no power. It never repeats a command
 by itself. The light switches on the Home tab show every light in Home
 Assistant, exposed or not.
+
+### TV
+
+Core controls a Google TV through Home Assistant. This follows Home Assistant's
+documentation and passes tests with a stand-in, but hasn't met a real TV yet.
+
+1. On a TCL, turn on **Settings > System > Power and energy > Screenless service**.
+   Without it, the TV can't be reached while it's off, so Venus can't turn it on.
+2. In Home Assistant, add the **Android TV Remote** integration while the TV is on
+   the same network, and type in the code the TV shows.
+3. Set `VENUS_TV` to the TV's media player, such as `media_player.living_room_tv`,
+   next to `VENUS_HOME_URL` and `VENUS_HOME_TOKEN_FILE`, then restart Core. If its
+   remote has a different name, set `VENUS_TV_REMOTE` too. This also works with
+   `--virtual`, where it replaces the pretend TV.
+
+“Play … on YouTube” shows search results on the TV. To play the first result,
+save a YouTube Data API key in `~/.venus/youtube.key`, or anywhere with
+`VENUS_YOUTUBE_KEY_FILE`. What you search for then goes to Google.
+
+- Venus opens Netflix and other apps, but can't choose a show in them. Netflix
+  ignores play and pause.
+- The TV doesn't say whether it is playing, so Venus goes by its last command.
+- Volume changes in the TV's own steps, so a level can be slightly off.
 
 ## M3 · Pi microphone test
 

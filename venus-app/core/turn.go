@@ -146,17 +146,20 @@ func (j *turnJudge) warm() {
 var (
 	// Nobody ends a request with these.
 	openWords = set("the", "a", "an", "my", "your", "our", "their", "and", "or", "but", "because", "cause", "if", "um", "uh", "uhm", "umm", "hmm", "er", "erm",
-		"than", "whose", "very", "every", "of", "for", "to", "with", "from", "about", "between", "into", "until")
+		"than", "whose", "very", "every", "of", "for", "to", "with", "from", "about", "between", "into", "until", "by")
 	// "Who are you talking to?" is fine. These are the start of something.
 	openEnds = set("i wanted to ask", "i want to ask", "wanted to ask you", "want to ask you", "i was going to ask", "i was wondering", "i was thinking", "i have a question",
 		"let me ask", "let me ask you", "let me think", "can you", "could you", "would you", "can i", "could i", "how do i", "how do you", "i want", "i need", "i would like", "id like",
-		"what is", "whats", "who is", "whos", "where is", "how many", "how much", "what about", "how about", "set a timer", "remind me", "like", "so", "well", "i think", "i mean", "you know", "actually", "wait", "hold on", "one second", "hang on")
+		"what is", "whats", "who is", "whos", "where is", "how many", "how much", "what about", "how about", "set a timer", "remind me", "like", "so", "well", "i think", "i mean", "you know", "actually", "wait", "hold on", "one second", "hang on",
+		"play", "play some", "play the song", "play a song", "play something", "play me", "put on", "listen to", "i want to listen to", "skip to", "turn the volume", "set the volume",
+		"open", "watch", "i want to watch", "search", "search for", "search youtube", "search youtube for", "open youtube and")
 )
 
 // Whole answers and requests of one word.
 var loneWords = set("yes", "yeah", "yep", "yup", "no", "nope", "nah", "stop", "cancel", "okay", "ok", "thanks", "sure", "please", "next", "back", "previous", "repeat", "again", "continue",
 	"done", "quiet", "silence", "pause", "resume", "help", "hello", "bye", "goodbye", "goodnight", "correct", "right", "wrong", "maybe", "never", "nevermind", "sorry", "what", "why", "how", "when",
-	"where", "who", "time", "weather", "news", "clear", "enough", "good", "great", "nice", "cool", "perfect", "wow", "lights", "on", "off", "both", "all", "none", "nothing", "everything")
+	"where", "who", "time", "weather", "news", "clear", "enough", "good", "great", "nice", "cool", "perfect", "wow", "lights", "on", "off", "both", "all", "none", "nothing", "everything",
+	"skip", "louder", "quieter", "softer", "mute", "unmute", "restart", "music")
 
 // called spots somebody only saying "Hey Venus". Whisper has written that as
 // "Heaviness", "Haveness" and "Hey Rienes", so any odd word alone counts.
@@ -195,6 +198,8 @@ func stranded(w words) bool {
 		return beforeOf[before]
 	case "about":
 		return !beforeAbout[before]
+	case "by":
+		return true
 	case "for", "from":
 		return !named
 	case "with":

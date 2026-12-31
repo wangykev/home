@@ -94,7 +94,7 @@ function browserSpeech(text, gen) {
 /* ---------- microphone ---------- */
 
 const mic = { on: false, opening: false, state: 'idle', note: '', stream: null, ctx: null };
-const turnBuffer = { floor: .004 };
+const turnBuffer = { floor: .004, levels: [] };
 
 // soon gives up on something that should take a moment.
 const soon = p => Promise.race([p, later(8000).then(() => { throw new Error('The microphone didn’t start. Press Start talking again, or reload the page.'); })]);
@@ -145,6 +145,19 @@ function setMic(state) {
 // hearFrame finds where a sentence starts and ends. Nothing leaves the browser
 // until a pause, and Venus doesn't listen while thinking or talking.
 const PAUSE = 200, LONGEST = 19000;
+
+// background is how loud the room is, such as what's left of the music in the
+// microphone or a TV, from the two seconds before the last moment, which can be
+// the start of speech. It is kept while Venus thinks and talks. Until it is
+// known, only a clear voice counts over music.
+function background() {
+  const t = turnBuffer, m = status?.music;
+  if (m?.on && t.volume && m.volume && t.volume !== m.volume) t.levels = t.levels.map(l => l * (m.volume / t.volume) ** 2);
+  if (m?.on) t.volume = m.volume;
+  const past = t.levels.slice(0, -10);
+  return past.length < 20 ? (m?.on ? .035 : 0) : Math.min(past.sort((a, b) => a - b)[Math.floor(past.length * .9)], .05);
+}
+
 function hearFrame({ pcm, level }) {
   if (!mic.on) return;
   const t = turnBuffer;
@@ -158,30 +171,34 @@ function hearFrame({ pcm, level }) {
     setMic('follow_up');
     t.before.push(pcm);
     if (t.before.length > 14) t.before.shift();
-    t.recent.push(level > Math.max(.012, t.floor * 3.5));
+    t.levels.push(level);
+    if (t.levels.length > 72) t.levels.shift();
+    const back = background();
+    t.recent.push(level > Math.max(.012, t.floor * 3.5, back * 1.6));
     if (t.recent.length > 6) t.recent.shift();
     if (t.recent.filter(Boolean).length < 4) return;
-    t.frames = t.before; t.before = []; t.voiced = 4; t.silent = 0; t.recent = [];
+    t.frames = t.before; t.before = []; t.voiced = 4; t.silent = 0; t.recent = []; t.back = back; t.voice = 0; t.levels.splice(-10);
     mic.note = '';
     setMic('capturing');
     return;
   }
   t.frames.push(pcm);
-  const loud = level > Math.max(.008, t.floor * 2.5);
+  t.voice = Math.max(level, t.voice * .995); // Anything far quieter than their voice is something else.
+  const loud = level > Math.max(.008, t.floor * 2.5, t.back * 1.4, t.voice * .1), full = t.frames.length * FRAME_MS > LONGEST;
   t.recent.push(loud);
   if (t.recent.length > 6) t.recent.shift();
   // Once a pause is being judged, a click or a breath doesn't end it. A word does.
-  if (loud && (!t.pause || t.recent.filter(Boolean).length >= 3)) {
+  if (loud && !full && (!t.pause || t.recent.filter(Boolean).length >= 3)) {
     t.voiced++; t.silent = 0;
     t.pause?.stop.abort();
     t.pause = null;
     setMic('capturing');
   } else t.silent += FRAME_MS;
-  if (t.silent >= PAUSE && !t.pause) {
+  if ((t.silent >= PAUSE || full) && !t.pause) {
     if (t.voiced * FRAME_MS < 220) { if (t.silent >= 800) resetTurn(); return; }
     t.pause = judge(t.frames);
   }
-  if (t.pause) settle(t.frames.length * FRAME_MS > LONGEST);
+  if (t.pause) settle(full);
 }
 
 const joined = frames => {
@@ -251,10 +268,135 @@ function renderMic() {
   b.classList.toggle('primary', !mic.on);
   b.setAttribute('aria-pressed', mic.on);
   $('skip').hidden = !speaking();
+  loudness();
   $('mic-note').textContent = mic.note || (!app.ears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
     : (app.ears_local ? `Recordings${app.mouth_local ? ' and the voice' : ''} stay on this computer. Questions go to Google’s Gemini as text` : 'While it listens, recordings go to Google’s Gemini')
       + (app.mouth && !app.mouth_local ? ', and answers to ElevenLabs.' : '.'));
   $('mic-note').classList.toggle('error', !!mic.note);
+}
+
+/* ---------- music ---------- */
+
+const tune = { ctx: null, out: null, timer: 0, next: 0, step: 0, song: '', mine: false, seed: 1 };
+const DUCKED = .2; // While somebody or Venus talks.
+let volumeHold = 0;
+
+// Only one open page makes the sound.
+function openTune() {
+  if (tune.ctx || !status?.music?.pretend) return;
+  tune.ctx = new AudioContext();
+  tune.out = tune.ctx.createGain();
+  tune.out.gain.value = 0;
+  tune.out.connect(tune.ctx.destination);
+  if (navigator.locks) navigator.locks.request('venus-music', () => { tune.mine = true; playTune(); return new Promise(() => {}); });
+  else tune.mine = true;
+}
+
+const ducking = () => !!asking || speaking() || mic.state === 'capturing' || mic.state === 'thinking';
+
+let ducked = false;
+function loudness() {
+  const m = status?.music;
+  // Core turns a real player down. It forgets by itself after 30 seconds.
+  const want = !!m?.on && !m.pretend && mic.on && ducking();
+  if (want !== ducked) {
+    ducked = want;
+    call('POST', '/api/music', { do: want ? 'duck' : 'unduck' }).catch(() => {});
+  }
+  if (!tune.ctx || !m) return;
+  const gain = m.on && tune.mine ? (m.volume / 100) ** 2 * (ducking() ? DUCKED : 1) : 0;
+  tune.out.gain.setTargetAtTime(gain, tune.ctx.currentTime, .06);
+}
+
+// The made-up tune differs for each song, and has no words the microphone could hear.
+function playTune() {
+  const m = status?.music;
+  if (!tune.ctx || !m) return;
+  loudness();
+  if (!m.on || !tune.mine) { clearInterval(tune.timer); tune.timer = 0; return; }
+  const song = m.title + m.artist;
+  if (song !== tune.song) {
+    tune.song = song; tune.step = 0;
+    tune.seed = [...song].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7);
+  }
+  if (tune.timer) return;
+  tune.ctx.resume();
+  tune.next = tune.ctx.currentTime + .1;
+  const scale = [0, 2, 4, 7, 9, 12, 14, 16], roots = [0, -3, 5, 7];
+  const note = (semitones, at, long, gain, type) => {
+    const o = tune.ctx.createOscillator(), g = tune.ctx.createGain();
+    o.type = type; o.frequency.value = 220 * 2 ** (semitones / 12);
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(gain, at + .02); g.gain.exponentialRampToValueAtTime(.0005, at + long);
+    o.connect(g).connect(tune.out); o.start(at); o.stop(at + long + .02);
+  };
+  const more = () => {
+    const beat = 60 / (84 + tune.seed % 48) / 2, key = tune.seed % 7;
+    if (tune.next < tune.ctx.currentTime) tune.next = tune.ctx.currentTime + .05; // The tab was asleep.
+    while (tune.next < tune.ctx.currentTime + 1.5) {
+      const s = tune.step++, root = key + roots[(s >> 3) % 4], pick = Math.imul(tune.seed ^ (s % 32) * 2654435761, 48271) >>> 0;
+      if (s % 8 === 0) for (const n of [0, 4, 7]) note(root + n - 12, tune.next, beat * 8, .12, 'triangle');
+      if (s % 4 === 0) note(root - 24, tune.next, beat * 3, .3, 'sine');
+      if (pick % 10 < 7) note(key + 12 + scale[(pick >>> 8) % scale.length], tune.next, beat * 1.8, .16, 'triangle');
+      tune.next += beat;
+    }
+  };
+  more();
+  tune.timer = setInterval(more, 250);
+}
+
+// songAt is how far in it is, by Core's clock.
+const songAt = m => Math.min(m.at + (m.on ? (Date.now() + skew - new Date(status.now)) / 1000 : 0), m.long);
+
+function renderMusic() {
+  const m = status?.music;
+  $('music').hidden = !m;
+  if (!m) return;
+  const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  put('music-title', m.title || 'Nothing playing');
+  put('music-note', [m.artist, m.title && !m.on ? 'Paused' : '', m.note].filter(Boolean).join(' · '));
+  put('music-play', m.on ? 'Pause' : 'Play');
+  $('music-back').disabled = $('music-next').disabled = !m.title;
+  $('music-at').value = m.long ? songAt(m) / m.long : 0;
+  if (Date.now() > volumeHold) $('music-volume').value = m.volume;
+  playTune();
+}
+
+async function changeMusic(body) {
+  openTune();
+  try { status.music = await call('POST', '/api/music', body); status.now = new Date(Date.now() + skew).toISOString(); renderMusic(); return true; } catch (err) { $('music-note').textContent = err.message; }
+}
+
+/* ---------- TV ---------- */
+
+let tvHold = 0; // Until when a volume being dragged is left alone.
+
+function renderTV() {
+  const t = status?.tv;
+  $('tv').hidden = !t;
+  if (!t) return;
+  const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  $('tv-screen').classList.toggle('on', t.on);
+  put('tv-app', t.on ? t.app || 'Home screen' : 'Off');
+  put('tv-showing', [t.showing, t.paused ? 'Paused' : ''].filter(Boolean).join(' · '));
+  put('tv-note', [t.note, t.muted ? 'Muted' : ''].filter(Boolean).join(' · '));
+  put('tv-power', t.on ? 'Turn off' : 'Turn on');
+  put('tv-play', t.paused ? 'Play' : 'Pause');
+  $('tv-play').disabled = !t.on || !t.app;
+  $('tv-home').disabled = !t.on || !t.app;
+  $('tv-volume').disabled = !t.on || t.volume < 0;
+  if (Date.now() > tvHold) $('tv-volume').value = Math.max(t.volume, 0);
+}
+
+// A refusal, such as Netflix ignoring commands, comes back as words.
+async function changeTV(body) {
+  const before = JSON.stringify(status.tv);
+  try {
+    const got = await call('POST', '/api/tv', body);
+    status.tv = got.tv;
+    renderTV();
+    if (JSON.stringify(got.tv) === before) $('tv-note').textContent = got.said;
+    return true;
+  } catch (err) { $('tv-note').textContent = err.message; }
 }
 
 /* ---------- room ---------- */
@@ -381,6 +523,26 @@ function startRoom() {
     try { status.door = await call('POST', '/api/door', { open: !status.door.open }); } catch (err) { $('door-state').textContent = err.message; return; }
     renderDoor();
   });
+  for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { openTune(); tune.ctx?.resume(); playTune(); });
+  $('music-play').addEventListener('click', () => changeMusic({ do: status.music.on ? 'pause' : 'resume' }));
+  for (const b of document.querySelectorAll('[data-press]')) b.addEventListener('click', () => changeMusic({ do: b.dataset.press }));
+  $('music-volume').addEventListener('input', e => { volumeHold = Date.now() + 3000; status.music.volume = Number(e.target.value); loudness(); });
+  $('music-volume').addEventListener('change', async e => { await changeMusic({ do: 'volume', volume: Number(e.target.value) }); volumeHold = 0; });
+  $('music-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    if ($('music-want').value.trim() && await changeMusic({ do: 'play', text: $('music-want').value })) $('music-want').value = '';
+  });
+  $('tv-power').addEventListener('click', () => changeTV({ do: status.tv.on ? 'off' : 'on' }));
+  $('tv-play').addEventListener('click', () => changeTV({ do: status.tv.paused ? 'play' : 'pause' }));
+  $('tv-home').addEventListener('click', () => changeTV({ do: 'home' }));
+  $('tv-apps').addEventListener('click', e => { if (e.target.dataset.app) changeTV({ do: 'open', text: e.target.dataset.app }); });
+  $('tv-volume').addEventListener('input', () => { tvHold = Date.now() + 3000; });
+  $('tv-volume').addEventListener('change', async e => { await changeTV({ do: 'volume', volume: Number(e.target.value) }); tvHold = 0; renderTV(); });
+  $('tv-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    if ($('tv-want').value.trim() && await changeTV({ do: 'youtube', text: $('tv-want').value })) $('tv-want').value = '';
+  });
+  setInterval(() => { if (status?.music?.on && !$('room').hidden) $('music-at').value = songAt(status.music) / status.music.long; }, 1000);
   // A timer counting on the board changes it every few seconds.
   setInterval(() => { if (app?.virtual && !$('room').hidden) pollBoard(); }, 1000);
 }
