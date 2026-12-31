@@ -188,7 +188,7 @@ func (d *demoHome) lights(context.Context) ([]light, error) {
 	return append([]light(nil), d.list...), nil
 }
 
-func (d *demoHome) setLight(_ context.Context, id string, on bool, brightness int) error {
+func (d *demoHome) setLight(_ context.Context, id string, to change) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for i := range d.list {
@@ -199,10 +199,16 @@ func (d *demoHome) setLight(_ context.Context, id string, on bool, brightness in
 		if !l.Ready {
 			return notResponding{homeSays{l.Name + " isn't responding. Check that it has power and Wi-Fi."}}
 		}
-		if l.On = on; !on {
+		if to.Color != "" && !l.Colors {
+			return homeSays{l.Name + " can't change color."}
+		}
+		if to.Color != "" {
+			l.Color = tint(to.Color)
+		}
+		if l.On = to.On; !to.On {
 			l.Brightness = 0
-		} else if brightness > 0 {
-			l.Brightness = brightness
+		} else if to.Brightness > 0 {
+			l.Brightness = to.Brightness
 		} else if l.Brightness == 0 {
 			l.Brightness = 100
 		}
@@ -230,7 +236,7 @@ func (d *demoHome) command(ctx context.Context, sentence string) (string, error)
 		if named := strings.Contains(k, " "+room+" "); !named && (!every || !l.Ready) {
 			continue
 		}
-		if err := d.setLight(ctx, l.ID, on, level); err != nil {
+		if err := d.setLight(ctx, l.ID, change{On: on, Brightness: level}); err != nil {
 			return "", err
 		}
 		done = append(done, l.Name)

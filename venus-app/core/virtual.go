@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,8 +34,7 @@ const (
 )
 
 // roomStyle tells Gemini about these lights.
-const roomStyle = "\n\n(These lights can be switched and dimmed, but they are white only. If they want a color, say so without any DO:. " +
-	"For all of them at once use one command, such as DO: set all the living room lights to 30%.)"
+const roomStyle = "\n\n(To switch or dim all of them at once use one command, such as DO: set all the living room lights to 30%.)"
 
 // door is what a contact sensor on a door reports. It can't open anything.
 type door struct {
@@ -54,7 +55,7 @@ type virtualHome struct {
 func newVirtualHome() *virtualHome {
 	v := &virtualHome{demoHome: &demoHome{}, front: door{Name: "Apartment door", Since: time.Now()}}
 	for i := 1; i <= virtualLights; i++ {
-		v.list = append(v.list, light{ID: "light.living_room_" + strconv.Itoa(i), Name: "Living room light " + strconv.Itoa(i), Ready: true, Dims: true})
+		v.list = append(v.list, light{ID: "light.living_room_" + strconv.Itoa(i), Name: "Living room light " + strconv.Itoa(i), Ready: true, Dims: true, Colors: true})
 	}
 	return v
 }
@@ -83,9 +84,9 @@ var (
 	// Anything with other words in it goes to Gemini, which rewrites it as a
 	// plain command. That keeps "the bedroom light" from changing this room.
 	lightWords = set("turn", "switch", "set", "put", "make", "dim", "brighten", "on", "off", "the", "my", "our", "a", "all", "every", "everything", "of",
-		"in", "to", "at", "and", "living", "room", "light", "lights", "lamp", "lamps", "number", "brightness")
-	lightVerbs = set("turn", "switch", "set", "put", "make", "dim", "brighten")
-	lightAsks  = set("is", "are", "what", "whats", "which", "how", "bright", "any", "right", "now", "currently", "still", "state", "status")
+		"in", "to", "at", "change", "color", "colour", "and", "living", "room", "light", "lights", "lamp", "lamps", "number", "brightness")
+	lightVerbs = set("change", "turn", "switch", "set", "put", "make", "dim", "brighten")
+	lightAsks  = set("is", "are", "what", "whats", "which", "how", "bright", "any", "right", "now", "currently", "still", "state", "status", "color", "colour", "colors", "colours")
 	doorAsks   = set("is", "was", "did", "has", "whats", "what", "are", "the", "my", "our", "apartment", "front", "door", "doors", "open", "opened", "closed",
 		"close", "shut", "ajar", "i", "we", "leave", "left", "been", "when", "how", "long", "last", "tell", "me", "if", "whether", "right", "now",
 		"currently", "still", "sensor", "state", "status", "of", "for", "or")
@@ -179,6 +180,10 @@ func (v *virtualHome) command(ctx context.Context, sentence string) (string, err
 	} else if level > 0 && !off {
 		on = true
 	}
+	color := colorIn(w)
+	if color != "" && !off {
+		on = true
+	}
 	verbs := 0
 	for _, x := range w {
 		if lightVerbs[x.key] {
@@ -186,7 +191,7 @@ func (v *virtualHome) command(ctx context.Context, sentence string) (string, err
 		}
 	}
 	// "Turn on light 1 and set light 3 to 20%" is two commands.
-	if on == off || verbs > 1 || !w.only(lightWords, numbers) {
+	if on == off || off && color != "" || verbs > 1 || !w.only(lightWords, numbers, set(color)) {
 		return "", homeNoMatch
 	}
 	picked := v.pick(w)
@@ -195,7 +200,7 @@ func (v *virtualHome) command(ctx context.Context, sentence string) (string, err
 	}
 	var done []string
 	for _, l := range picked {
-		if err := v.setLight(ctx, l.ID, on, max(level, 0)); err != nil {
+		if err := v.setLight(ctx, l.ID, change{on, max(level, 0), colorOf(color)}); err != nil {
 			return "", err
 		}
 		done = append(done, l.Name)
@@ -207,6 +212,10 @@ func (v *virtualHome) command(ctx context.Context, sentence string) (string, err
 	switch {
 	case off:
 		return "Turned off " + what, nil
+	case color != "" && level > 0:
+		return fmt.Sprintf("Set %s to %s at %d%%", what, color, level), nil
+	case color != "":
+		return "Set " + what + " to " + color, nil
 	case level > 0:
 		return brightnessSet([]string{what}, level), nil
 	}
@@ -214,10 +223,14 @@ func (v *virtualHome) command(ctx context.Context, sentence string) (string, err
 }
 
 func aboutLights(list []light) string {
-	var on []string
+	var on, hows []string
 	for _, l := range list {
 		if l.On {
-			on = append(on, l.Name+" at "+strconv.Itoa(l.Brightness)+"%")
+			how := " at " + strconv.Itoa(l.Brightness) + "%"
+			if l.Colors {
+				how = ", " + colorName(l.Color) + how
+			}
+			on, hows = append(on, l.Name+how), append(hows, strings.TrimPrefix(how, ", "))
 		}
 	}
 	switch {
@@ -227,6 +240,8 @@ func aboutLights(list []light) string {
 		return "All the living room lights are off."
 	case len(on) == 0:
 		return "They're off."
+	case len(on) == virtualLights && len(slices.Compact(hows)) == 1:
+		return "All the living room lights are " + hows[0] + "."
 	case len(on) == len(list):
 		return "On: " + listed(on) + "."
 	}

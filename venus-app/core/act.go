@@ -329,7 +329,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 			continue
 		}
 		if i == maxCommands {
-			said = append(said, "I stopped after three.")
+			said = append(said, "I stopped after four.")
 			break
 		}
 		did, err := act(command)
@@ -339,6 +339,12 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		if err != nil {
 			failed = err
 			did = explain(homeError{err})
+		}
+		if n := len(said); n > 0 && err == nil {
+			if both, ok := joinLight(said[n-1], did); ok {
+				said[n-1] = both
+				continue
+			}
 		}
 		if len(said) == 0 || said[len(said)-1] != did {
 			said = append(said, did)
@@ -388,17 +394,18 @@ func (p *panel) changeLight(w http.ResponseWriter, r *http.Request, _ *session) 
 		ID         string `json:"id"`
 		On         bool   `json:"on"`
 		Brightness int    `json:"brightness"` // 1 to 100, or 0 to leave it.
+		Color      string `json:"color"`      // #RRGGBB, or nothing to leave it.
 	}
 	if !receive(w, r, &body) || !p.homeReady(w) {
 		return
 	}
-	if !lightID.MatchString(body.ID) || body.Brightness < 0 || body.Brightness > 100 {
+	if !lightID.MatchString(body.ID) || body.Brightness < 0 || body.Brightness > 100 || body.Color != "" && !hexColor.MatchString(body.Color) {
 		fail(w, http.StatusBadRequest, "That request wasn't understood.")
 		return
 	}
 	ctx, cancel := boardContext(w, r)
 	defer cancel()
-	if err := p.home.setLight(ctx, body.ID, body.On, body.Brightness); err != nil {
+	if err := p.home.setLight(ctx, body.ID, change{body.On, body.Brightness, body.Color}); err != nil {
 		p.hub.log("bad", "A light didn't change")
 		fail(w, http.StatusBadGateway, explain(homeError{err}))
 		return

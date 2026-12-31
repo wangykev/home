@@ -107,7 +107,7 @@ func TestDevices(t *testing.T) {
 	gemini := map[string]string{
 		"it's dark in here": "DO: turn on the bedroom light", "now turn it off": "DO: turn off the bedroom light",
 		"set the scene": "DO: turn on the bedroom light DO: turn on the kitchen lights", "I have company": "DO: unlock the front door", "do unlock the front door": "Done",
-		"off to bed": "Sleep tight! The lights are off. DO: turn off the bedroom light", "ramble": "DO: turn on the bedroom light Wait, it is already on. Want another?", "spam": "DO: turn on the bedroom light DO: turn off the bedroom light DO: turn on the bedroom light DO: turn off the bedroom light",
+		"off to bed": "Sleep tight! The lights are off. DO: turn off the bedroom light", "ramble": "DO: turn on the bedroom light Wait, it is already on. Want another?", "spam": "DO: turn on the bedroom light DO: turn off the bedroom light DO: turn on the bedroom light DO: turn off the bedroom light DO: turn on the bedroom light",
 		"turn on the kitchen lights": "DO: turn on the kitchen lights", "what is the capital of France": "Paris.",
 		"unlock the front door": "Sure, I unlocked it.",
 	}

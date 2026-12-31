@@ -60,7 +60,7 @@ func TestVirtualQuestions(t *testing.T) {
 	v.command(ctx, "set light 2 to 30%")
 	v.setDoor(true)
 	for text, want := range map[string]string{
-		"which lights are on":            "On: Living room light 2 at 30%. The rest are off.",
+		"which lights are on":            "On: Living room light 2, white at 30%. The rest are off.",
 		"is light 1 on":                  "Living room light 1 is off.",
 		"is the door open":               "The apartment door is open",
 		"did I leave the door open":      "The apartment door is open",

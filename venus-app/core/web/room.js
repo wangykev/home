@@ -249,6 +249,21 @@ function lampPicture() {
   return svg;
 }
 
+const shown = l => l.color && l.color !== '#FFFFFF' ? l.color : WARM;
+
+// The room takes on the light of its lamps.
+function mood() {
+  const sum = [0, 0, 0];
+  let all = 0;
+  for (const l of lights) {
+    if (!l.on) continue;
+    const n = parseInt(shown(l).slice(1), 16), part = l.brightness || 100;
+    [n >> 16, n >> 8 & 255, n & 255].forEach((v, i) => { sum[i] += v * part; });
+    all += part;
+  }
+  return all ? `rgb(${sum.map(v => Math.round(v / all)).join(' ')})` : WARM;
+}
+
 function renderLamps() {
   if (!app?.virtual || !lights || Date.now() < lightHold) return;
   const box = $('lamps');
@@ -262,17 +277,24 @@ function renderLamps() {
       s.setAttribute('aria-label', `${l.name} brightness`);
       s.addEventListener('input', () => { lightHold = Date.now() + 3000; b.style.setProperty('--level', s.value / 100); b.querySelector('.level').textContent = `${s.value}%`; });
       s.addEventListener('change', () => { lightHold = 0; const now = lights.find(o => o.id === l.id); if (now) setLight(now, true, Number(s.value)); });
-      return el('li', {}, b, s);
+      const c = colorPicker(l.name, l.color, color => { const now = lights.find(o => o.id === l.id); if (now) setLight(now, true, 0, color); });
+      const w = el('button', { type: 'button', className: 'plain-white', textContent: 'White' });
+      w.setAttribute('aria-label', `${l.name} white`);
+      w.addEventListener('click', () => { const now = lights.find(o => o.id === l.id); if (now) setLight(now, true, 0, '#FFFFFF'); });
+      return el('li', {}, b, s, el('div', { className: 'tints', hidden: !l.colors }, c, w));
     }));
   }
   lights.forEach((l, i) => {
-    const [b, s] = box.children[i].children, level = l.on ? l.brightness || 100 : 0;
+    const [b, s, t] = box.children[i].children, level = l.on ? l.brightness || 100 : 0, color = shown(l);
+    b.style.setProperty('--tint', color);
+    t.firstChild.value = color.toLowerCase();
     b.setAttribute('aria-checked', l.on);
     b.style.setProperty('--level', level / 100);
     b.querySelector('.level').textContent = l.on ? `${level}%` : 'Off';
     s.value = level || 1;
     s.disabled = !l.on;
   });
+  $('scene').style.setProperty('--mood', mood());
   $('scene').style.setProperty('--ambient', lights.reduce((sum, l) => sum + (l.on ? l.brightness || 100 : 0), 0) / 100 / lights.length);
 }
 

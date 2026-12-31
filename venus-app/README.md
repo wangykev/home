@@ -55,6 +55,9 @@ Every sentence is a request until you press **Stop listening**, without
 an answer.
 
 - [Which words use the board](#split-flap-board) is the same as at home.
+- Lights that can change color take white, red, orange, yellow, green, blue,
+  purple, pink and turquoise by voice, the ones Home Assistant's sentences know.
+  Other colors become the nearest of these. The page can pick any color.
 - Clicking a light or the door is like using the switch or moving the door.
   Venus can say whether the door is open, but a sensor can't open it.
 - Whisper turns speech into text on this computer. It needs `whisper-cli` on

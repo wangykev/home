@@ -678,12 +678,23 @@ function renderLights() {
       s.setAttribute('aria-valuetext', `${s.value}%`);
       s.addEventListener('input', () => { lightHold = Date.now() + 3000; s.setAttribute('aria-valuetext', `${s.value}%`); });
       s.addEventListener('change', () => { lightHold = 0; setLight(l, true, Number(s.value)); });
+      if (l.colors) item.append(colorPicker(l.name, l.color, c => setLight(l, true, 0, c)));
       item.append(s);
     } else item.append(el('span', { className: 'note', textContent: l.on ? 'On' : 'Off' }));
     item.append(b);
     return item;
   }));
   if (focus) $('lights').querySelector(`[data-focus="${focus}"]`)?.focus();
+}
+
+// A light that shows no color is a warm white.
+const WARM = '#ffd98a';
+function colorPicker(name, color, pick) {
+  const c = el('input', { type: 'color', value: (color || WARM).toLowerCase(), title: 'Color' });
+  c.setAttribute('aria-label', `${name} color`);
+  c.addEventListener('input', () => { lightHold = Date.now() + 60000; }); // The picker is open.
+  c.addEventListener('change', () => { lightHold = 0; pick(c.value.toUpperCase()); });
+  return c;
 }
 
 let lightAsk = 0;
@@ -700,18 +711,18 @@ async function pollLights() {
 setInterval(pollLights, 5000);
 document.addEventListener('visibilitychange', pollLights);
 
-async function setLight(l, on, brightness) {
+async function setLight(l, on, brightness, color = '') {
   if (lightBusy) return;
   lightBusy = l.id;
   lightAsk++;
   lightError = '';
-  Object.assign(l, { on, brightness: brightness || l.brightness }); // Show it at once. The reply corrects it.
+  Object.assign(l, { on, brightness: brightness || l.brightness, color: color || l.color }); // Show it at once. The reply corrects it.
   renderLights();
   let problem = '';
   try {
-    lights = (await call('POST', '/api/lights', { id: l.id, on, brightness })).lights;
+    lights = (await call('POST', '/api/lights', { id: l.id, on, brightness, color })).lights;
     const same = lights.find(o => o.id === l.id); // It may not have reported the change yet.
-    if (same) Object.assign(same, { on, brightness: brightness || same.brightness });
+    if (same) Object.assign(same, { on, brightness: brightness || same.brightness, color: color ? l.color : same.color });
   } catch (err) { problem = err.message; }
   lightBusy = '';
   if (problem) await pollLights();

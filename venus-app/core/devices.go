@@ -24,14 +24,14 @@ const (
 	// Added to a question when Home Assistant didn't recognize it.
 	deviceStyle = "\n\n(For this request you can control the home. Most requests aren't about devices: answer those normally, without DO:. " +
 		"Only if they want a light or device changed, hint at it, or ask about a device's current state, reply with DO: and a short plain command that names the device or room, such as DO: turn off the bedroom lights. " +
-		"Use one DO: per command, three at most, and nothing else in the reply. Use the earlier conversation to work out words like it. " +
+		"Use one DO: per command, four at most, and nothing else in the reply. Use the earlier conversation to work out words like it. " +
 		"If you can't tell which device they mean, or it is already how they want it, say so in words without any DO:. " +
 		"You can't open doors or let anyone in, so say that if they ask, and don't do something else instead. " +
 		"You can only change devices right away. If they want it later or on a schedule, say you can't do that yet, and don't set a timer instead. " +
 		"Too bright means dim or turn off a light that is on, and never turn one on. Never say you did something.)"
 	// Used when a DO: reply wasn't a clean command. Nothing has been done yet.
 	wordsStyle  = "\n\n(Answer in words. You can't change any device for this request, so don't write DO: or say that you changed something.)"
-	maxCommands = 3
+	maxCommands = 4
 )
 
 var (
@@ -56,13 +56,22 @@ type light struct {
 	Ready      bool   `json:"ready"`
 	Dims       bool   `json:"dims"`
 	Brightness int    `json:"brightness"` // Percent.
+	Colors     bool   `json:"colors"`
+	Color      string `json:"color"` // #RRGGBB, or "" for white.
+}
+
+// change is what to do to a light. Zero values leave things as they are.
+type change struct {
+	On         bool
+	Brightness int
+	Color      string // #RRGGBB.
 }
 
 // devices is Home Assistant, apart from the board.
 type devices interface {
 	command(ctx context.Context, sentence string) (string, error)
 	lights(ctx context.Context) ([]light, error)
-	setLight(ctx context.Context, id string, on bool, brightness int) error
+	setLight(ctx context.Context, id string, to change) error
 	check(ctx context.Context) error
 }
 
@@ -110,6 +119,8 @@ type haState struct {
 		Name       string   `json:"friendly_name"`
 		Brightness *float64 `json:"brightness"`
 		Modes      []string `json:"supported_color_modes"`
+		Mode       string   `json:"color_mode"`
+		RGB        []int    `json:"rgb_color"`
 		Members    any      `json:"entity_id"`
 	} `json:"attributes"`
 }
@@ -187,6 +198,8 @@ func (h *homeAssistant) command(ctx context.Context, sentence string) (string, e
 			speech = done + " " + listed(names)
 		} else if speech == "Brightness set" {
 			speech = brightnessSet(names, percentIn(sentence))
+		} else if color := colorIn(split(sentence)); speech == "Color set" && color != "" {
+			speech = "Set " + listed(names) + " to " + color
 		}
 	}
 	if len(dead) > 0 {
@@ -256,6 +269,10 @@ func (h *homeAssistant) lights(ctx context.Context) ([]light, error) {
 		l := light{ID: s.ID, Name: named(s), On: s.State == "on", Ready: s.State == "on" || s.State == "off"}
 		for _, m := range s.Attributes.Modes {
 			l.Dims = l.Dims || (m != "onoff" && m != "unknown")
+			l.Colors = l.Colors || colorModes[m]
+		}
+		if c := s.Attributes.RGB; colorModes[s.Attributes.Mode] && len(c) == 3 {
+			l.Color = tint(fmt.Sprintf("#%02X%02X%02X", c[0], c[1], c[2]))
 		}
 		if s.Attributes.Brightness != nil {
 			l.Brightness = max(1, int(*s.Attributes.Brightness/255*100+.5))
@@ -266,9 +283,11 @@ func (h *homeAssistant) lights(ctx context.Context) ([]light, error) {
 	return out, nil
 }
 
+var colorModes = set("hs", "xy", "rgb", "rgbw", "rgbww")
+
 var lightID = regexp.MustCompile(`^light\.[a-z0-9_]{1,200}$`)
 
-func (h *homeAssistant) setLight(ctx context.Context, id string, on bool, brightness int) error {
+func (h *homeAssistant) setLight(ctx context.Context, id string, to change) error {
 	if !lightID.MatchString(id) {
 		return homeSays{"That isn't a light."}
 	}
@@ -281,10 +300,13 @@ func (h *homeAssistant) setLight(ctx context.Context, id string, on bool, bright
 	}
 	data := map[string]any{"entity_id": id}
 	service := "turn_off"
-	if on {
+	if to.On {
 		service = "turn_on"
-		if brightness > 0 {
-			data["brightness_pct"] = min(brightness, 100)
+		if to.Brightness > 0 {
+			data["brightness_pct"] = min(to.Brightness, 100)
+		}
+		if r, g, b, ok := rgbOf(to.Color); ok {
+			data["rgb_color"] = []int{r, g, b}
 		}
 	}
 	return h.request(ctx, http.MethodPost, "/api/services/light/"+service, data, nil)
@@ -356,6 +378,7 @@ func styleWith(list []light) string {
 		return deviceStyle
 	}
 	var out []string
+	colors := noColorStyle
 	for i, x := range list {
 		if i == 40 {
 			break
@@ -369,10 +392,17 @@ func styleWith(list []light) string {
 		case x.On:
 			state = "on"
 		}
+		if x.Colors && x.Ready {
+			if x.On {
+				state += ", " + colorName(x.Color) + " now"
+			}
+			state += ", any color"
+			colors = colorStyle
+		}
 		out = append(out, strings.Join(strings.Fields(x.Name), " ")+" ("+state+")")
 	}
 	return strings.TrimSuffix(deviceStyle, ")") + " The lights are: " + strings.Join(out, ", ") + ". Use these exact names. " +
-		"To dim or brighten one, give a percentage, such as DO: set the desk lamp to 30%.)"
+		"To dim or brighten one, give a percentage, such as DO: set the desk lamp to 30%." + colors + ")"
 }
 
 func isQuestion(w words) bool { return w.opens(askWords) > 0 }
