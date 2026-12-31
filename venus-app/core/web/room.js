@@ -383,6 +383,7 @@ function renderTV() {
   put('tv-play', t.paused ? 'Play' : 'Pause');
   $('tv-play').disabled = !t.on || !t.app;
   $('tv-home').disabled = !t.on || !t.app;
+  $('tv-lyrics').disabled = !status.music?.title;
   $('tv-volume').disabled = !t.on || t.volume < 0;
   if (Date.now() > tvHold) $('tv-volume').value = Math.max(t.volume, 0);
 }
@@ -535,6 +536,7 @@ function startRoom() {
   $('tv-power').addEventListener('click', () => changeTV({ do: status.tv.on ? 'off' : 'on' }));
   $('tv-play').addEventListener('click', () => changeTV({ do: status.tv.paused ? 'play' : 'pause' }));
   $('tv-home').addEventListener('click', () => changeTV({ do: 'home' }));
+  $('tv-lyrics').addEventListener('click', () => changeTV({ do: 'lyrics' }));
   $('tv-apps').addEventListener('click', e => { if (e.target.dataset.app) changeTV({ do: 'open', text: e.target.dataset.app }); });
   $('tv-volume').addEventListener('input', () => { tvHold = Date.now() + 3000; });
   $('tv-volume').addEventListener('change', async e => { await changeTV({ do: 'volume', volume: Number(e.target.value) }); tvHold = 0; renderTV(); });

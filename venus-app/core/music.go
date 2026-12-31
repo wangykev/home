@@ -350,6 +350,9 @@ func (p *panel) mediaSays(text, before string) (do func(context.Context, *exchan
 			return music(a), a.do == "play"
 		}
 	}
+	if a, ok := p.songOnTV(text, before); ok {
+		return func(ctx context.Context, x *exchange) (string, error) { return p.doTV(ctx, x, text, a) }, false
+	}
 	if a, ok := p.tvSays(text); ok {
 		return func(ctx context.Context, x *exchange) (string, error) { return p.doTV(ctx, x, text, a) }, a.do == "youtube" || a.do == "open"
 	}

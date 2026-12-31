@@ -41,6 +41,10 @@ func (t *pretendTV) youtube(_ context.Context, v video) error {
 	return t.change(func(s *screen) { s.On, s.App, s.Showing, s.Paused = true, "YouTube", v.Title, false })
 }
 
+func (t *pretendTV) lyrics(context.Context) (bool, error) {
+	return true, t.change(func(s *screen) { s.On, s.App, s.Showing, s.Paused = true, "Spotify", lyricsShown, false })
+}
+
 func (t *pretendTV) press(_ context.Context, button string) error {
 	return t.change(func(s *screen) {
 		switch button {
