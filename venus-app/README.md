@@ -766,6 +766,32 @@ This starts Voice only. Core must be running with the same token. See what Voice
 is doing with `journalctl --user -u venus-listen -f`. Stop it, and keep it
 off, with `systemctl --user disable --now venus-listen`.
 
+#### Update Voice from a release
+
+Each release has a second download with Voice. This needs an
+[installed Core](docs/core-install.md) from a release that has one, with
+`VENUS_VOICE_TOKEN` in `/etc/venus/venus.env`, and `~/.venus/voice.env` from above.
+If Core isn't on port 18100, add its address there too, such as
+`VENUS_CORE_WS=ws://127.0.0.1:8100/ws/voice`.
+
+The first time, run this from `venus-app/deploy` on the Pi. Give it the folder where
+Voice already works. It copies the Whisper build, the wake model and your settings from it.
+
+```sh
+python3 voice_update.py --from /path/to/that/folder
+```
+
+After that, update Core, then run
+
+```sh
+python3 ~/venus-voice/current/voice/update.py
+```
+
+It downloads the Voice that matches Core, checks where it came from, tests the
+settings without the mic, and restarts Voice. If the new one doesn't stay up, the
+old one comes back. Old versions stay in `~/venus-voice/releases` until you delete
+them. This has not been tried on a Pi yet.
+
 Tools and device execution are outside the `chat.sh` trial. Each turn uses one Gemini request. For a rate limit, check the
 project dashboard and wait for quota. If Gemini returns HTTP 503, try again
 later. For a timeout or network error, check connectivity from the Pi.
