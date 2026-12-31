@@ -15,9 +15,10 @@
 <script src="vote.js?v=5"></script>
 <script>{
 const show=async()=>{
-  if(!s.slot){$('title').textContent='Vote first';$('sub').textContent='The totals open once you have voted on this device.';$('back').textContent='Go vote';return}
+  if(!s.slot&&location.hash!=='#peek'){$('title').textContent='Vote first';$('sub').textContent='The totals open once you have voted on this device.';$('back').textContent='Go vote';return}
   $('again').hidden=false;$('again').disabled=true;
-  try{const votes=await tally();if(!votes.length)throw Error('empty');const t=IN.map(l=>{const n=RANK.map((_,i)=>votes.filter(v=>v[i]===l).length);return{l,n,p:3*n[0]+2*n[1]+n[2]}}).sort((a,b)=>b.p-a.p||b.n[0]-a.n[0]||b.n[1]-a.n[1]);
+  try{const votes=await tally();if(!votes.length){$('title').textContent='No votes yet';$('sub').textContent='Totals will show here once someone votes.';$('again').disabled=false;return}
+    const t=IN.map(l=>{const n=RANK.map((_,i)=>votes.filter(v=>v[i]===l).length);return{l,n,p:3*n[0]+2*n[1]+n[2]}}).sort((a,b)=>b.p-a.p||b.n[0]-a.n[0]||b.n[1]-a.n[1]);
     const lead=t.filter(x=>x.p===t[0].p).map(x=>V[x.l][0]),names=lead.length>1?lead.slice(0,-1).join(', ')+' and '+lead.at(-1):lead[0];
     $('title').textContent=lead.length>1?'It\'s a tie':names+' is ahead';
     $('sub').textContent=(lead.length>1?names+' are tied. ':'')+(votes.length===1?'1 person has':votes.length+' people have')+' voted so far.';
@@ -25,5 +26,5 @@ const show=async()=>{
     $('how').hidden=false}
   catch{$('sub').textContent="The votes didn't load. Wait a few seconds, then tap Refresh."}
   $('again').disabled=false};
-$('again').onclick=show;show();
+$('again').onclick=show;addEventListener('hashchange',show);show();
 }</script></body></html>
