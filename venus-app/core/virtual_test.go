@@ -64,6 +64,8 @@ func TestVirtualQuestions(t *testing.T) {
 		"is light 1 on":                  "Living room light 1 is off.",
 		"is the door open":               "The apartment door is open",
 		"did I leave the door open":      "The apartment door is open",
+		"is the front door locked":       "I can't tell if it's locked",
+		"did I lock the door":            "I can't tell if it's locked",
 		"who opened the door":            "",
 		"how many lights are on Mars":    "",
 		"what is on the door at Harrods": "",

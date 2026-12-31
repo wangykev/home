@@ -13,6 +13,8 @@ func TestRoutes(t *testing.T) {
 		said, kind, to, text string
 		seconds              int
 	}{
+		{"Hey Venus, what does the board say?", "read", "speak", "", 0},
+		{"What's written on the board?", "read", "speak", "", 0},
 		// Show and display.
 		{"Show me the weather", "app", "board", "weather", 0},
 		{"Can you show me the weather for tomorrow?", "app", "board", "weather", 0},

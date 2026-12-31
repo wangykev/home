@@ -29,7 +29,7 @@ func TestHonestAnswersAreNotSearched(t *testing.T) {
 }
 
 func TestHomeIsNotSearched(t *testing.T) {
-	for text, want := range map[string]bool{"Did anyone come through the door today?": true, "What temperature is it in my living room?": true, "Is anyone home?": true,
+	for text, want := range map[string]bool{"Did anyone come through the door today?": true, "What temperature is it in my living room?": true, "Is anyone home?": true, "Is my door locked?": true, "Did I lock the front door?": true,
 		"What's the best paint for my living room?": false, "Who came in first in the marathon?": false, "Who won the game last night?": false} {
 		asked := 0
 		p := newPanel(panelConfig{lookups: newLive("key", ""), respond: func(context.Context, []message) (string, error) {

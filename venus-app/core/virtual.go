@@ -89,7 +89,7 @@ var (
 	lightAsks  = set("is", "are", "what", "whats", "which", "how", "bright", "any", "right", "now", "currently", "still", "state", "status", "color", "colour", "colors", "colours")
 	doorAsks   = set("is", "was", "did", "has", "whats", "what", "are", "the", "my", "our", "apartment", "front", "door", "doors", "open", "opened", "closed",
 		"close", "shut", "ajar", "i", "we", "leave", "left", "been", "when", "how", "long", "last", "tell", "me", "if", "whether", "right", "now",
-		"currently", "still", "sensor", "state", "status", "of", "for", "or")
+		"currently", "still", "sensor", "state", "status", "of", "for", "or", "locked", "unlocked", "lock")
 )
 
 // only says whether every word is in one of the lists.
@@ -160,6 +160,9 @@ func (v *virtualHome) command(ctx context.Context, sentence string) (string, err
 	if strings.Contains(k, " door ") || strings.Contains(k, " doors ") {
 		if !isQuestion(w) || !w.only(doorAsks) {
 			return "", homeNoMatch
+		}
+		if strings.Contains(k, " lock") || strings.Contains(k, " unlock") {
+			return "I can't tell if it's locked, because the sensor only knows open or closed. " + v.aboutDoor(), nil
 		}
 		return v.aboutDoor(), nil
 	}

@@ -33,7 +33,7 @@ func (p *panel) aboutHearing() string {
 }
 
 // homeWords are about this home and the people in it.
-var homeWords = []string{" through the door ", " at the door ", " my living room ", " the living room ", " my bedroom ", " my kitchen ", " my house ", " my home ", " my apartment ",
+var homeWords = []string{" through the door ", " at the door ", " door locked ", " doors locked ", " door unlocked ", " lock the door ", " lock the front door ", " my living room ", " the living room ", " my bedroom ", " my kitchen ", " my house ", " my home ", " my apartment ",
 	" in the house ", " in the apartment ", " in here ", " anyone home ", " anybody home ", " who is home ", " whos home ", " my calendar ", " my schedule ", " my package ", " my packages ", " my order ", " my email ", " my emails ", " my mail ", " my messages "}
 
 const cantSee = "I can't see that from here, so I don't know."
