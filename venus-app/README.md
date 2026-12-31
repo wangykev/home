@@ -882,7 +882,7 @@ the terminal. There are no spoken replies, Core calls or device commands.
 
 Compares today's silence timer with a faster detector, and Google live
 transcription with Whisper, using your voice and the ReSpeaker. Follow the
-[test steps](docs/turn-test.md). Live Voice doesn't use either yet.
+[hardware tests](docs/hardware-tests.md#5-pauses-and-transcription). Live Voice doesn't use either yet.
 
 ## M6.1f · Pi speech detection and Whisper
 

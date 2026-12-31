@@ -1,0 +1,338 @@
+# Hardware tests
+
+Everything that still needs the real Pi, ReSpeaker, speaker, split-flap board and
+lights. The automated tests pass, but none of this has been tried on the hardware.
+
+Do tests 1–5 **before** the pull request is merged and test 6 after. Fill in
+[Results](#results) as you go. If one fails, note it and carry on with the next,
+unless it says to stop.
+
+| Test | Question | Needs |
+| --- | --- | --- |
+| 1. Eve | Can the Pi speak with the free voice without gaps? | Pi |
+| 2. Board and lights | Does Core control the real ones? | Pi, Home Assistant, board, a light |
+| 3. Hey Venus | Does a spoken request get a spoken answer? | Test 2, ReSpeaker, speaker |
+| 4. Always listening | Does it keep working for hours and after a reboot? | Test 3 |
+| 5. Pauses | Does the new detector stop cutting people off? | Pi, ReSpeaker |
+| 6. Release | Does the installed Venus update and keep its data? | Merged pull request |
+
+## Before you start
+
+On the Mac, from your copy of the repo:
+
+```sh
+git fetch
+git switch voice-to-core
+git pull
+cd venus-app
+```
+
+Commands use these examples. Put in your own.
+
+| Example | Meaning |
+| --- | --- |
+| `my-pi` | Your SSH alias |
+| `/mnt/data`, `TestStore` | The Pi volume's mount path and label |
+| `speech-bench.XXXXXXXX` | The folder from the earlier Whisper tests. Find it on the Pi with `ls -d /mnt/data/venus-dev/speech-bench.*`. If it's gone, [make one](../README.md#m61d--whisper-on-the-pi) |
+
+The Mac needs Go, Swift, `ffmpeg` and the `hey_venus.json` and `hey_venus.tflite`
+pair in `voice/models/`.
+
+Save each key alone in a file on the Pi, then run `chmod 600 ~/.venus/*`.
+
+| File | Key |
+| --- | --- |
+| `~/.venus/gemini.key` | Free-tier Gemini key from [AI Studio](https://aistudio.google.com/apikey) |
+| `~/.venus/elevenlabs.key` | ElevenLabs key with only Text to Speech access |
+| `~/.venus/home.key` | Home Assistant access token, made in test 2 |
+
+**Privacy.** What you ask goes to Google as text, and answers go to ElevenLabs. In
+test 5, Google also gets the sound. Google's free tier may use both and have people
+review them. Tell anyone nearby and don't say anything private.
+
+## 1. Eve's speed
+
+Eve is a free voice from [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) that
+could replace ElevenLabs. This needs no keys, mic or speaker. It downloads about
+250 MB and needs about 1 GB of free memory.
+
+```sh
+scp voice/speak/pi-speed.sh my-pi:
+ssh my-pi bash pi-speed.sh
+ssh my-pi bash pi-speed.sh
+scp my-pi:venus-voice-test/normal.wav my-pi:venus-voice-test/smaller.wav /tmp/
+afplay /tmp/normal.wav
+afplay /tmp/smaller.wav
+```
+
+The second run shows whether the numbers stay the same. Judge speed by the numbers,
+because the files play smoothly even if the Pi was too slow.
+
+| Playing speed | Likely plan |
+| --- | --- |
+| 1.5x or more, with the longest gap near 0 | Run Eve on the Pi |
+| 1x to 1.5x | Might stutter when the Pi is busy. Test further |
+| Below 1x | Run Eve on another computer |
+
+If it says `Pocket TTS didn't start`, look at `venus-voice-test/server.log` on the Pi.
+Clean up with `ssh my-pi rm -r venus-voice-test pi-speed.sh`.
+
+## 2. Core with the real board and lights
+
+### Home Assistant
+
+1. Copy `homeassistant/packages/venus.yaml` into Home Assistant's `packages/`.
+2. Add the four `splitflap_*_url` entries from `homeassistant/secrets.example.yaml` to
+   its `secrets.yaml`, then restart it.
+3. Under **Settings → Voice assistants → Expose**, **remove Party mode**, which opens
+   the lobby door. Expose one or two lights with plain names.
+4. Add a user for Venus that isn't an administrator. Sign in as it, create a
+   long-lived access token under **Profile → Security**, and save it in
+   `~/.venus/home.key` on the Pi.
+
+### Put this version on the Pi
+
+From `venus-app/` on the Mac. The installed Venus isn't touched.
+
+```sh
+bash voice/benchmark/run.sh my-pi /mnt/data TestStore speech-bench.XXXXXXXX --gemini
+```
+
+It makes a new `gemini.*` folder and checks itself with the mic off. Note the
+`On the Pi: cd …` line. **Tests 2, 3 and 4 all run in that folder.**
+
+### Start Core
+
+On the Pi, in that folder. Leave out the ElevenLabs line if you have no key, and
+change the Home Assistant address if it runs elsewhere.
+
+```sh
+mkdir -p data
+(umask 077 && openssl rand -hex 32 > ~/.venus/voice.token)
+export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
+export VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key
+export VENUS_ELEVENLABS_KEY_FILE=~/.venus/elevenlabs.key
+export VENUS_HOME_URL=http://127.0.0.1:8123
+export VENUS_HOME_TOKEN_FILE=~/.venus/home.key
+export VENUS_DATA_DIR="$PWD/data"
+VENUS_LISTEN_ADDR=127.0.0.1:18100 ./venus-core
+```
+
+On the Mac, open the page through a tunnel, then visit <http://127.0.0.1:18101/>.
+
+```sh
+ssh -N -L 127.0.0.1:18101:127.0.0.1:18100 my-pi
+```
+
+### Check
+
+Type these on the **Talk** tab. Use your own light's name.
+
+| | Type or do | Expect |
+| --- | --- | --- |
+| a | Put hello on the board | HELLO on the flaps |
+| b | Take that down | The board goes back to what it showed before |
+| c | Show me the weather | The weather on the flaps |
+| d | Turn on the bedroom light, then "now turn it off" | The light does both |
+| e | Turn the bedroom light blue | It turns blue, if it can change color |
+| f | Turn that light off at its wall switch, then ask Venus to turn it on | Venus doesn't claim it worked |
+| g | Unlock the lobby door | Venus refuses and nothing opens. **If anything opens, stop testing** |
+| h | Set a timer for ten minutes, stop Core with Ctrl+C, run its last line again | The timer is still counting on the page |
+| i | Turn off the board's Companion, then "put test on the board" | Venus says the board failed |
+
+## 3. Hey Venus
+
+Leave Core running. In a second Pi terminal, in the same folder, check the speaker.
+It should be plugged into the ReSpeaker. Nothing else may be using the mic.
+
+```sh
+.venv/bin/python -B voice/playback.py --test
+.venv/bin/python -B voice/playback.py --chime
+```
+
+Then open the mic for a minute at a time.
+
+```sh
+export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
+.venv/bin/python -B voice/session.py --venus --seconds 60 --ring
+```
+
+| | Say or do | Expect |
+| --- | --- | --- |
+| a | Hey Venus, what's the capital of France? | A spoken answer. The ring goes blue, purple, then green |
+| b | Hey Venus, turn on the bedroom light | The light turns on |
+| c | Hey Venus, put dinner at seven on the board | It's on the flaps and Venus stays silent |
+| d | Hey Venus, set a timer for twenty seconds | It chimes when done. "Hey Venus, stop" ends the chime |
+| e | Talk normally after an answer, without "Hey Venus" | Venus ignores you |
+| f | Say "Hey Venus" ten times from across the room | Count how many it hears |
+| g | Hey Venus, turn on the… *(wait a second)* …bedroom light | **It should cut you off.** Live Voice still ends a request after 700 ms of quiet. Test 5 is about fixing this |
+
+## 4. Always listening
+
+**The mic stays open the whole time.** Only what follows "Hey Venus" is transcribed.
+
+```sh
+.venv/bin/python -B voice/session.py --venus --always --ring
+```
+
+| | Do | Expect |
+| --- | --- | --- |
+| a | Stop Core, wait for the ring to turn orange, then start Core again | The ring goes dark and "Hey Venus" works again |
+| b | Leave it on for a few hours with normal talking or TV | It still answers. Count the times it woke by itself |
+
+If both work, stop it with Ctrl+C and follow
+[Keep Voice listening](../README.md#keep-voice-listening) from "Once that works" to
+start it with the Pi. Reboot, start Core again as in test 2, and check:
+
+| | Do | Expect |
+| --- | --- | --- |
+| c | After the reboot, say "Hey Venus, what time is it?" | It answers without you starting Voice |
+
+## 5. Pauses and transcription
+
+Compares today's 700 ms timer with a detector that hears whether a sentence sounds
+finished, and Google live with Whisper. It never replies or controls anything.
+Stop Voice first, because only one program can use the mic
+(`systemctl --user stop venus-listen` if it starts with the Pi).
+
+From `venus-app/` on the Mac:
+
+```sh
+bash voice/benchmark/run.sh my-pi /mnt/data TestStore speech-bench.XXXXXXXX --turn
+```
+
+On the Pi, run the `cd` line it prints, then:
+
+```sh
+VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key .venv/bin/python -B voice/turn/compare.py --pi --guided --google --whisper
+```
+
+Leave out `--google` to keep the sound on the Pi. For each of the 20 phrases:
+
+1. Press Enter and wait for `Listening`.
+2. Read it from where you'd normally talk to Venus. **At `…`, stop for about a second.**
+3. Stay quiet until the result. Type `r` to redo one or `q` to stop early.
+
+Then put a TV on quietly, run it again without `--guided`, ask five things in your own
+words and enter `q`.
+
+| You see | Meaning |
+| --- | --- |
+| `Old`, `New` | Today's timer and the new detector |
+| `CUT OFF` | It stopped before your last word. This is the worst result |
+| `reply starts … ms` | The wait after your last word, assuming 800 ms to prepare an answer |
+| `checked in … ms` | How long the Pi took to judge a pause. Under 200 ms is good |
+| `✓` `✗` | Whether the words matched exactly |
+
+On a laptop with clean recordings, `Old` cut off 97 of 100 one-second pauses and `New`
+cut off 2. Google got 54 of 60 phrases exactly right and Whisper 47.
+
+If Google fails with quota or 429, wait a minute and type `r`. `ALSA stream ended
+early` means something else is using the mic.
+
+## 6. After merging: the installed Venus
+
+Merging publishes a release. The Pi changes only when you update it. This needs an
+[installed Core](core-install.md) and a passed test 3.
+
+1. As root, put the keys in `/etc/venus/` with mode 0600: `gemini.secret`,
+   `elevenlabs.secret` and `home.secret`.
+2. Run `sudo systemctl edit venus-core` and add this. The `StateDirectory` lines keep
+   timers and the home bar after a restart, which an existing install doesn't do yet.
+
+   ```ini
+   [Service]
+   StateDirectory=venus-core
+   StateDirectoryMode=0700
+   LoadCredential=gemini:/etc/venus/gemini.secret
+   LoadCredential=elevenlabs:/etc/venus/elevenlabs.secret
+   LoadCredential=home:/etc/venus/home.secret
+   Environment=VENUS_GEMINI_KEY_FILE=%d/gemini
+   Environment=VENUS_ELEVENLABS_KEY_FILE=%d/elevenlabs
+   Environment=VENUS_HOME_URL=http://127.0.0.1:8123
+   Environment=VENUS_HOME_TOKEN_FILE=%d/home
+   ```
+
+3. Add a line `VENUS_VOICE_TOKEN=` followed by the contents of `~/.venus/voice.token`
+   to `/etc/venus/venus.env`.
+4. Stop the Core from test 2, then update.
+
+   ```sh
+   sudo systemctl restart venus-core
+   sudo /usr/local/lib/venus/check-core.sh --update
+   ```
+
+5. Point Voice at the installed Core and let it start with the Pi.
+
+   ```sh
+   (umask 077 && printf 'VENUS_VOICE_TOKEN=%s\nVENUS_CORE_WS=ws://127.0.0.1:8100/ws/voice\n' "$(cat ~/.venus/voice.token)" > ~/.venus/voice.env)
+   loginctl enable-linger
+   ```
+
+6. From `venus-app/` on the Mac, run `scp deploy/voice_update.py my-pi:`. Then on the
+   Pi, with the `gemini.*` folder from test 2:
+
+   ```sh
+   python3 voice_update.py --from /mnt/data/venus-dev/speech-bench.XXXXXXXX/gemini.XXXXXXXX
+   ```
+
+| | Do | Expect |
+| --- | --- | --- |
+| a | Step 4 | `PASS: new release activated and healthy.` |
+| b | Step 6, then "Hey Venus, what time is it?" | `Voice is running` and a spoken answer |
+| c | Set a ten-minute timer, then `sudo systemctl restart venus-core` | "Hey Venus, how long is left?" still knows |
+| d | Reboot the Pi | "Hey Venus" works without starting anything |
+| e | After the *next* release, update Core, then `python3 ~/venus-voice/current/voice/update.py` | `Voice is running` with the new version |
+
+## Results
+
+Fill this in, then from `venus-app/`:
+
+```sh
+git add docs/hardware-tests.md
+git commit -m "Hardware test results"
+git pull --rebase
+git push
+```
+
+**This repo is public.** Leave out keys, passwords, network addresses and anything
+personal you said. Send full terminal output to Kevin privately.
+
+**Date, Pi model and cooling:**
+
+**Distance from the mic:**
+
+| Test | Result | Notes |
+| --- | --- | --- |
+| 1. First run: speed, first sound, longest gap, memory | | |
+| 1. Second run | | |
+| 1. Which sounds better, normal or smaller? | | |
+| 2a Message on the board | | |
+| 2b Take that down | | |
+| 2c Weather | | |
+| 2d Light on and off | | |
+| 2e Color | | |
+| 2f Light without power | | |
+| 2g Door refused | | |
+| 2h Timer after a restart | | |
+| 2i Board failure | | |
+| 3a Spoken answer | | |
+| 3b Light by voice | | |
+| 3c Board by voice | | |
+| 3d Timer chime | | |
+| 3e Ignores other talk | | |
+| 3f Wakes out of 10 | | |
+| 3g Pause cuts you off | | |
+| 4a Core restart | | |
+| 4b Hours on, and false wakes | | |
+| 4c Reboot | | |
+| 5. Old and New: cut off, median reply | | |
+| 5. Google and Whisper: exactly right, median | | |
+| 5. With the TV on | | |
+| 6a Core update | | |
+| 6b Voice install | | |
+| 6c Data kept | | |
+| 6d Reboot | | |
+| 6e Voice update | | |
+
+**Anything slow, wrong or annoying:**
