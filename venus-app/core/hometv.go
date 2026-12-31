@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,8 @@ type homeTV struct {
 	player, remote string // Entities.
 	changed        func()
 	pause          time.Duration // Between presses.
+	path           []string      // Buttons from Spotify's first screen to its lyrics.
+	appWait        time.Duration // How long an app needs once it is in front.
 
 	mu    sync.Mutex
 	s     screen
@@ -28,6 +31,7 @@ type homeTV struct {
 }
 
 var (
+	tvButton = regexp.MustCompile(`^(?:WAIT|BACK|HOME|MENU|DPAD_(?:UP|DOWN|LEFT|RIGHT|CENTER))$`)
 	tvEntity = regexp.MustCompile(`^media_player\.[a-z0-9_]{1,200}$`)
 	tvGone   = homeSays{"The TV isn't responding. If it was off, turn it on with the remote, and switch on its Screenless service so I can do that next time."}
 	tvEvery  = 5 * time.Second
@@ -51,7 +55,19 @@ func newHomeTV(h *homeAssistant, name string) *homeTV {
 	if remote == "" {
 		remote = "remote." + strings.TrimPrefix(name, "media_player.")
 	}
-	return &homeTV{home: h, player: name, remote: remote, changed: func() {}, pause: 120 * time.Millisecond, s: screen{Volume: -1, Note: tvGone.Error()}}
+	return &homeTV{home: h, player: name, remote: remote, changed: func() {}, pause: 120 * time.Millisecond, path: tvPath(os.Getenv("VENUS_TV_LYRICS")), appWait: 4 * time.Second, s: screen{Volume: -1, Note: tvGone.Error()}}
+}
+
+// tvPath reads buttons such as "DPAD_DOWN, WAIT, DPAD_CENTER".
+func tvPath(s string) (out []string) {
+	for _, b := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if b = strings.ToUpper(b); !tvButton.MatchString(b) || len(out) == 30 {
+			log.Print("VENUS_TV_LYRICS needs up to 30 buttons with commas between them, such as DPAD_DOWN, DPAD_CENTER. It is ignored.")
+			return nil
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 func (t *homeTV) onChange(f func()) { t.changed = f }
@@ -193,6 +209,60 @@ func (t *homeTV) youtube(ctx context.Context, v video) error {
 		link = "https://www.youtube.com/results?search_query=" + url.QueryEscape(v.Title)
 	}
 	return t.launch(ctx, link, "YouTube", v.Title)
+}
+
+// lyrics opens Spotify and walks to its lyrics. There is no link to them, and
+// the TV can't say which screen it shows, so this trusts the buttons.
+func (t *homeTV) lyrics(ctx context.Context) (bool, error) {
+	i := slices.IndexFunc(tvApps, func(a tvApp) bool { return a.Name == "Spotify" })
+	if err := t.open(ctx, tvApps[i]); err != nil || len(t.path) == 0 {
+		return false, err
+	}
+	rest := func(d time.Duration) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+			return nil
+		}
+	}
+	// Buttons pressed too early would land in another app.
+	front := false
+	for range 10 {
+		if err := rest(t.appWait / 4); err != nil {
+			return false, err
+		}
+		if err := t.read(ctx); err != nil {
+			return false, err
+		}
+		if front = t.now().App == "Spotify"; front {
+			break
+		}
+	}
+	if !front {
+		return false, homeSays{"Spotify didn't open on the TV."}
+	}
+	if err := rest(t.appWait); err != nil {
+		return false, err
+	}
+	for _, b := range t.path {
+		if b == "WAIT" {
+			if err := rest(t.appWait / 4); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if err := t.service(ctx, "remote/send_command", t.remote, map[string]any{"command": b}); err != nil {
+			return false, err
+		}
+		if err := rest(4 * t.pause); err != nil {
+			return false, err
+		}
+	}
+	t.mu.Lock()
+	t.s.Showing = lyricsShown
+	t.mu.Unlock()
+	return true, nil
 }
 
 var tvButtons = map[string]string{"play": "MEDIA_PLAY", "pause": "MEDIA_PAUSE", "next": "MEDIA_NEXT", "back": "MEDIA_PREVIOUS", "forward": "MEDIA_FAST_FORWARD", "rewind": "MEDIA_REWIND", "home": "HOME"}

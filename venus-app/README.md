@@ -397,6 +397,15 @@ documentation and passes tests with a stand-in, but hasn't met a real TV yet.
 save a YouTube Data API key in `~/.venus/youtube.key`, or anywhere with
 `VENUS_YOUTUBE_KEY_FILE`. What you search for then goes to Google.
 
+“Show the lyrics on the TV” opens Spotify's own lyrics for the song Venus plays, with
+the same account on both. No link leads to them, so `VENUS_TV_LYRICS` lists the
+remote's buttons from the screen Spotify opens on, such as
+`DPAD_DOWN, WAIT, DPAD_CENTER`. `WAIT` is one second. Other buttons are `DPAD_UP`,
+`DPAD_LEFT`, `DPAD_RIGHT`, `BACK`, `MENU` and `HOME`. Without it, Venus opens Spotify
+and leaves the rest to the remote. An update to Spotify can change the way there.
+“Show it on the TV” does the same while a song plays. Venus can't move the sound to
+the TV yet, and says so.
+
 - Venus opens Netflix and other apps, but can't choose a show in them. Netflix
   ignores play and pause.
 - The TV doesn't say whether it is playing, so Venus goes by its last command.
