@@ -27,6 +27,7 @@ type chatEvent struct {
 	Text   string `json:"text"`
 }
 
+const ringCheck = 300 * time.Millisecond
 const speechBatch = 3200             // 100 ms, under Voice's 4096-byte message limit.
 const maxShown = 3000                // Bytes of an answer Voice prints, under the same limit. All of it is spoken.
 const maxSpeech = 4 * 60 * 16000 * 2 // Four minutes, longer than any allowed answer.
@@ -72,6 +73,8 @@ type listener struct {
 	ask   func(ctx context.Context, text string, follow bool) (answer string, quiet bool, err error)
 	reset func()                            // Voice went back to waiting for a wake.
 	watch func(state string, finished bool) // Hears each state change, for the web panel.
+
+	ringing func() bool // Whether a timer is ringing. nil when there are no timers.
 }
 
 // chatHandler is the foreground trial, with its own short history and no tools.
@@ -106,15 +109,28 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 		Capabilities []string
 	}
 	if json.Unmarshal(first, &hello) != nil || hello.Type != "hello" || hello.Version != 1 ||
-		len(hello.Capabilities) == 0 || len(hello.Capabilities) > 2 || hello.Capabilities[0] != "text" ||
-		(len(hello.Capabilities) == 2 && hello.Capabilities[1] != "tts") {
+		len(hello.Capabilities) == 0 || hello.Capabilities[0] != "text" {
 		return
 	}
+	speaks, rings := false, false
+	for _, name := range hello.Capabilities[1:] {
+		switch {
+		case name == "tts" && !speaks:
+			speaks = true
+		case name == "ring" && !rings:
+			rings = true
+		default:
+			return
+		}
+	}
 	capabilities := []string{"text"}
-	if len(hello.Capabilities) == 1 {
+	if !speaks {
 		voice = nil
 	} else if voice != nil {
 		capabilities = append(capabilities, "tts")
+	}
+	if rings = rings && l.ringing != nil; rings {
+		capabilities = append(capabilities, "ring")
 	}
 	// The three-second deadline protects hello only. A foreground trial
 	// can wait for a wake for its entire duration. Voice pings every 3s.
@@ -158,6 +174,18 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 			}
 		}
 	}()
+	// Voice makes the sound, and only between turns, so this can wait for one to end.
+	told := false
+	tellRinging := func() error {
+		if !rings || l.ringing() == told {
+			return nil
+		}
+		told = !told
+		c.SetWriteDeadline(time.Now().Add(time.Second))
+		return c.WriteJSON(map[string]any{"type": "ringing", "on": told})
+	}
+	check := time.NewTicker(ringCheck)
+	defer check.Stop()
 	last := ""
 	var early *chatEvent // Arrived during speech and stopped it.
 	for {
@@ -168,6 +196,11 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 			select {
 			case <-ctx.Done():
 				return
+			case <-check.C:
+				if tellRinging() != nil {
+					return
+				}
+				continue
 			case m = <-events:
 			}
 		}
@@ -206,6 +239,9 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 				state = voiceSpeaking // Until Voice says it has played.
 				reply["speech"] = true
 			}
+		}
+		if tellRinging() != nil { // First, so "stop" doesn't get one more chime.
+			return
 		}
 		c.SetWriteDeadline(time.Now().Add(time.Second))
 		if c.WriteJSON(reply) != nil {

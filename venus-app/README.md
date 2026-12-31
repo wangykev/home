@@ -148,7 +148,7 @@ The page shows the recipe in full.
 | “Show me the ingredients”, “show me the next step” | Puts it on the board. “Next page” turns a long list |
 | “Use yogurt instead”, “make it for six” | Rewrites the recipe and keeps your place |
 | “Could I use yogurt?” | Only answers |
-| “Set a timer for 20 minutes”, “remind me to check the rice in 15 minutes” | Sets it. The page counts down and rings |
+| “Set a timer for 20 minutes”, “remind me to check the rice in 15 minutes” | Sets it. The page counts down and rings, and so does the speaker with [Voice](#ask-the-running-core) |
 | “How long is left?”, “add 5 minutes”, “cancel the rice timer”, “stop” | Does that |
 | “Show me the timer” | Counts down on the board, by the minute |
 
@@ -156,8 +156,7 @@ The board uses normal words. If they don't fit, it uses shorthand, with proporti
 for drinks, such as `2 VOD, 1 LIME`. What Venus says has the exact amounts.
 
 Nothing goes on the board unless you ask. Recipes and timers survive a restart if
-Core has a data folder. A timer that ends meanwhile rings when Core is back. `guide.go` and `timer.go` hold all of this. A
-speaker should play an alert when `status.timers` has one that is `done`.
+Core has a data folder. A timer that ends meanwhile rings when Core is back. `guide.go` and `timer.go` hold all of this.
 
 ### Home bar
 
@@ -714,6 +713,11 @@ VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)" .venv/bin/python -B voice/sessio
 
 Say “Hey Venus, set a timer for ten minutes”, then ask “How long is left?” on the
 page. Use pretend lights and a pretend board by adding `--demo` to `./venus-core`.
+
+A finished timer chimes on the speaker every four seconds for up to two minutes.
+Say “Hey Venus, stop”, or press Stop on the page. The chime pauses while you talk
+to Venus. Hear it with `.venv/bin/python -B voice/playback.py --chime`. It needs no
+ElevenLabs key, and `--speaker none` turns it off.
 
 #### Keep Voice listening
 

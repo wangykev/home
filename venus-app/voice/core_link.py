@@ -52,6 +52,7 @@ class Channel:
         self.speaking = None  # The turn that incoming audio belongs to.
         self.speech = bytearray()
         self.speech_end = None
+        self.ringing = False  # A timer is ringing in Core.
 
     def send(self, turn, kind, **fields):
         with self.lock:
@@ -98,8 +99,11 @@ class Channel:
                     self.speech += raw
             return
         reply = json.loads(raw)
-        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end"):
+        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing"):
             raise ValueError("unexpected Core response")
+        if reply["type"] == "ringing":
+            self.ringing = reply.get("on") is True
+            return
         turn = reply.get("session_id")
         with self.lock:
             if reply["type"] == "tts_end":
@@ -135,6 +139,7 @@ class Channel:
     def drop(self, close_code=None):
         with self.lock:
             self.failed = True
+            self.ringing = False
             self.close_code = close_code
             self.pending.clear()
             self.reply = None
@@ -144,11 +149,12 @@ class Channel:
 class Link:
     """Only this worker touches the socket. Capture never waits on network I/O."""
 
-    def __init__(self, speech=None, spoken=False, keep=False):
+    def __init__(self, speech=None, spoken=False, keep=False, ring=False):
         self.url, self.token = credentials()
         self.speech = speech
         self.wanted = spoken  # Ask for spoken replies.
         self.spoken = spoken  # False if Core has no voice.
+        self.ring = ring  # Ask to hear about ringing timers.
         self.keep = keep  # Outlast Core restarts, and start without it.
         self.channel = None
         self.stop = Event()
@@ -172,7 +178,7 @@ class Link:
         problem = None
         profile = {"speech": self.speech} if self.speech else {}
         if self.speech == "gemini":
-            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.wanted}
+            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.wanted + ["ring"] * self.ring}
             ready = dict(hello, type="ready")
             label = "text v1 | active transcripts to Core"
         else:
@@ -190,7 +196,7 @@ class Link:
                     reply = json.loads(raw) if isinstance(raw, str) else None
                     if reply == ready:
                         self.spoken = self.wanted
-                    elif self.wanted and reply == dict(ready, capabilities=["text"]):
+                    elif self.wanted and reply == dict(ready, capabilities=[c for c in ready["capabilities"] if c != "tts"]):
                         self.spoken = False
                     else:
                         raise ValueError("incompatible ready")
@@ -228,8 +234,8 @@ class Link:
 
 
 @contextmanager
-def connected(speech=None, spoken=False, keep=False):
-    link = Link(speech, spoken, keep)
+def connected(speech=None, spoken=False, keep=False, ring=False):
+    link = Link(speech, spoken, keep, ring)
     thread = Thread(target=lambda: asyncio.run(link.run()), name="venus-core", daemon=True)
     thread.start()
     try:

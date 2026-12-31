@@ -148,6 +148,16 @@ the board, devices, timers and live answers. Four things differ from the trial.
 - An answer can take 65 seconds, so Voice waits 70. `answer` holds at most 3000
   bytes, while the audio has all of it.
 
+### Ringing timers
+
+Voice adds `"ring"` to its capabilities, last, to hear about finished timers. The
+running Core repeats it in `ready`. The trial Core never does. Core then sends
+`{"type":"ringing","on":true}` when a timer finishes, and `false` when the last
+one is stopped or has rung for two minutes. It sends this only between turns, and
+before the `done` of the turn that stopped it. After a reconnect, Voice assumes
+nothing is ringing until told. Voice makes the sound itself, only while waiting
+for a wake. A Core from before this rejects the hello, so update Core first.
+
 ## Cancellation and recovery
 
 Either peer can send `{"type":"cancel","session_id":"0123456789abcdef0123456789abcdef","reason":"stop"}`.

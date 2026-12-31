@@ -7,12 +7,17 @@ from time import monotonic
 
 from .tune import recognize, resident
 
+CHIME_EVERY = 4  # Seconds. The quiet between chimes lets "Hey Venus, stop" through.
+
 
 class HandsFree:
-    def __init__(self, submit, chat=None, play=None, patience=18, link=None, words=True):
+    def __init__(self, submit, chat=None, play=None, patience=18, link=None, words=True, bell=None):
         self.chat = chat
         self.link = link  # Set to follow Core through restarts instead of stopping.
         self.offline = False
+        self.bell = bell  # Opens the speaker and plays one chime.
+        self.chiming = None
+        self.next_chime = 0
         self.words = words  # Print what was said. Never into a system log.
         self.patience = patience  # Seconds to wait for an answer.
         self.play = play  # Opens the speaker for one reply.
@@ -53,6 +58,29 @@ class HandsFree:
         return current is not None
 
     def feed(self, session, frame):
+        self.step(session, frame)
+        self.ring(session)
+
+    def ring(self, session):
+        """Chime while a timer rings, but never over a turn. The mic stays armed."""
+        ringing = bool(self.bell and self.chat and self.chat.ringing and session.state == "IDLE")
+        if self.chiming and (not ringing or self.chiming.done()):
+            if self.chiming.done() and self.chiming.failed:
+                print("       TIMER      speaker failed. Try voice/playback.py --chime", flush=True)
+            self.quiet()
+        if ringing and not self.chiming and monotonic() >= self.next_chime:
+            self.next_chime = monotonic() + CHIME_EVERY
+            try:
+                self.chiming = self.bell()
+            except OSError as error:
+                print(f"       TIMER      could not open the speaker ({type(error).__name__})", flush=True)
+
+    def quiet(self):
+        if self.chiming:
+            self.chiming.stop()
+        self.chiming = None
+
+    def step(self, session, frame):
         if self.link and not self.online(session):
             session.feed(frame, draining=True)
             return
@@ -167,11 +195,21 @@ class HandsFree:
 
 
 @contextmanager
-def local_whisper(*, chat=False, speaker=None, patience=18, always=False):
+def local_whisper(*, chat=False, speaker=None, patience=18, always=False, ring=False):
     from core_link import connected
-    from playback import Playback
+    from playback import Playback, chime
 
-    connection = connected("gemini", spoken=speaker is not None, keep=always) if chat else nullcontext()
+    ring = ring and speaker is not None
+    if ring:
+        chime()  # Work it out before the mic opens.
+
+    def bell():
+        sound = Playback(speaker)
+        sound.feed(chime())
+        sound.finish()
+        return sound
+
+    connection = connected("gemini", spoken=speaker is not None, keep=always, ring=ring) if chat else nullcontext()
     # Exit in reverse order so Ctrl+C stops the child before joining the pipe reader.
     with ThreadPoolExecutor(max_workers=1) as pool, resident() as worker, connection as link:
         def submit(pcm):
@@ -179,8 +217,10 @@ def local_whisper(*, chat=False, speaker=None, patience=18, always=False):
 
         play = (lambda: Playback(speaker)) if link and (link.spoken or always and speaker) else None
         whisper = HandsFree(submit, link.channel if link else None, play, patience,
-                            link=link if always else None, words=not always or sys.stdout.isatty())
+                            link=link if always else None, words=not always or sys.stdout.isatty(),
+                            bell=bell if ring else None)
         try:
             yield whisper
         finally:
+            whisper.quiet()
             whisper.hush()

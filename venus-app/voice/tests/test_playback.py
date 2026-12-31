@@ -43,3 +43,12 @@ def test_stop_is_immediate(aplay):
     sound.feed(bytes(3200))
     sound.stop()
     assert sound.done()
+
+
+def test_chime_is_short_and_never_clips():
+    from array import array
+    from playback import chime
+
+    samples = array("h", chime())
+    assert 0.9 < len(samples) / 16000 < 1.0
+    assert 6000 < max(map(abs, samples)) < 20000 and abs(samples[0]) < 50 and abs(samples[-1]) < 200

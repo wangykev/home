@@ -12,13 +12,14 @@ import (
 	"time"
 )
 
-// Timers run in Core. The page counts them down and rings, and they go on the
+// Timers run in Core. The page counts them down, the page and Voice ring, and they go on the
 // board only when someone asks to see them. They end if Core restarts.
 
 const (
 	maxTimers  = 10
 	maxTimer   = 24 * time.Hour
 	ringFor    = 10 * time.Minute // Then a finished timer goes away by itself.
+	soundFor   = 2 * time.Minute  // How much of that makes a noise.
 	timerStyle = " To set a timer or reminder, or to change one, reply only with TIMER: SET, its length and what it is for, such as TIMER: SET 20 minutes rice, or TIMER: ADD 5 minutes rice, or TIMER: CANCEL rice, or TIMER: CANCEL ALL. " +
 		"Do that only when they ask for one."
 )
@@ -161,6 +162,13 @@ func (t *timers) add(id int, more time.Duration) time.Time {
 		return x.End
 	}
 	return time.Time{}
+}
+
+// ringing is whether a finished timer should be heard now.
+func (t *timers) ringing() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.ContainsFunc(t.list, func(x *timer) bool { return x.Done && time.Since(x.End) < soundFor })
 }
 
 // silence stops every timer that is ringing.

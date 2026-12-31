@@ -289,7 +289,7 @@ def main():
                     chat=args.gemini or args.venus,
                     speaker=None if args.speaker == "none" else args.speaker,
                     # Core may wait 20 s for its turn, then search or write a recipe for 45 s.
-                    patience=70 if args.venus else 18, always=args.always)
+                    patience=70 if args.venus else 18, always=args.always, ring=args.venus)
             with recognition as whisper, connection as link, lights as show:
                 return run(config, detector, args.seconds, show, link=link, whisper=whisper)
     except KeyboardInterrupt:

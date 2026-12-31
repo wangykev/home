@@ -509,3 +509,59 @@ def test_without_follow_up_talk_after_an_answer_is_ignored(always):
     assert r.s.state == "IDLE" and r.s.completed == 1
     assert json.loads(r.link.channel.take())["type"] == "reset"  # The page shows it's waiting again.
     assert r.link.channel.take() is None
+
+
+def test_timer_chimes_between_turns_and_stays_wakeable(make_session, monkeypatch):
+    now, bells = [100.0], []
+    monkeypatch.setattr("benchmark.handsfree.monotonic", lambda: now[0])
+
+    def bell():
+        bells.append(FakeSound())
+        return bells[-1]
+
+    wire = Channel()
+    future = Future()
+    whisper = HandsFree(lambda _: future, wire, bell=bell)
+    s = make_session(follow_up_seconds=0)
+    s.on_audio = whisper.submit
+    s.detector.feed.side_effect = lambda _, armed: False
+    whisper.feed(s, QUIET)
+    assert not bells
+    wire.receive('{"type":"ringing","on":true}')
+    whisper.feed(s, QUIET)
+    whisper.feed(s, QUIET)
+    assert len(bells) == 1 and s.detector.feed.call_args.kwargs["armed"]
+    bells[0].over = True
+    whisper.feed(s, QUIET)
+    assert len(bells) == 1
+    now[0] += 4
+    whisper.feed(s, QUIET)
+    assert len(bells) == 2
+    # A wake cuts the chime off, and it stays quiet for the whole turn.
+    s.detector.feed.side_effect = lambda _, armed: armed
+    whisper.feed(s, QUIET)
+    assert s.state == "LISTENING" and bells[1].stopped
+    now[0] += 4
+    speak(s)
+    turn = finish(s)
+    whisper.feed(s, QUIET)
+    future.set_result(("Stop.", 100, 0, 0))
+    whisper.feed(s, QUIET)
+    wire.receive('{"type":"ringing","on":false}')
+    wire.receive(json.dumps(dict(type="done", session_id=turn, answer="Okay.")))
+    s.detector.feed.side_effect = lambda _, armed: False
+    for _ in range(5):
+        whisper.feed(s, QUIET)
+    assert s.state == "IDLE" and len(bells) == 2
+
+
+def test_a_broken_speaker_does_not_stop_voice(make_session, capsys):
+    wire = Channel()
+    whisper = HandsFree(None, wire, bell=Mock(side_effect=FileNotFoundError))
+    s = make_session()
+    wire.receive('{"type":"ringing","on":true}')
+    for _ in range(3):
+        whisper.feed(s, QUIET)
+    assert whisper.bell.call_count == 1 and "could not open the speaker" in capsys.readouterr().out
+    wire.drop()
+    assert not wire.ringing

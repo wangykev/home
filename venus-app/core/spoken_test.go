@@ -156,3 +156,79 @@ func TestSpokenQuestionStopsWithVoice(t *testing.T) {
 		t.Error("accepted silence")
 	}
 }
+
+func TestTimerRingsOnVoice(t *testing.T) {
+	p := newPanel(panelConfig{})
+	p.timers.resume([]timer{{ID: 1, Name: "old", End: time.Now().Add(-soundFor), Done: true}})
+	if p.timers.ringing() {
+		t.Error("an old timer still makes a noise")
+	}
+	server := httptest.NewServer(coreVoice("secret", p, nil, nil))
+	defer server.Close()
+	join := func(capabilities ...string) (*websocket.Conn, []string) {
+		t.Helper()
+		var c *websocket.Conn
+		var err error
+		for i := 0; i < 100; i++ { // The last connection may still be closing.
+			if c, _, err = websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Authorization": {"Bearer secret"}}); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		c.WriteJSON(map[string]any{"type": "hello", "version": 1, "capabilities": capabilities})
+		var ready struct{ Capabilities []string }
+		c.ReadJSON(&ready)
+		return c, ready.Capabilities
+	}
+	next := func(c *websocket.Conn) (m map[string]any) {
+		t.Helper()
+		if err := c.ReadJSON(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	c, got := join("text", "tts", "ring")
+	if strings.Join(got, " ") != "text ring" {
+		t.Fatal("ready", got)
+	}
+	for i, said := range []string{"Stop.", "Hey Venus, stop.", "Venus, stop!"} {
+		if _, err := p.timers.set("rice", time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if m := next(c); m["type"] != "ringing" || m["on"] != true {
+			t.Fatal("no ring", m)
+		}
+		c.WriteJSON(chatEvent{"ask", fmt.Sprintf("%032x", i+1), "wake_word", said})
+		if m := next(c); m["type"] != "ringing" || m["on"] != false {
+			t.Fatalf("%q didn't stop it: %v", said, m)
+		}
+		if m := next(c); m["type"] != "done" || m["answer"] != "Okay." {
+			t.Fatal(m)
+		}
+	}
+	// Voice comes back while one is ringing. An older Voice is never told.
+	p.timers.resume([]timer{{ID: 50, Name: "tea", End: time.Now(), Done: true}})
+	c.Close()
+	c, _ = join("text", "ring")
+	if m := next(c); m["on"] != true {
+		t.Error("forgot the ring", m)
+	}
+	c.Close()
+	c, _ = join("text")
+	defer c.Close()
+	time.Sleep(2 * ringCheck)
+	c.WriteJSON(chatEvent{"ask", fmt.Sprintf("%032x", 9), "wake_word", "stop"})
+	if m := next(c); m["type"] != "done" {
+		t.Error("told an older Voice", m)
+	}
+	for _, bad := range [][]string{{"ring"}, {"text", "ring", "ring"}, {"text", "other"}} {
+		c.Close()
+		if c, got = join(bad...); got != nil {
+			t.Error("accepted", bad)
+		}
+	}
+}
