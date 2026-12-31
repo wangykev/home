@@ -219,8 +219,22 @@ select { font: inherit; color: inherit; min-height: 40px; padding: 0 8px; border
   .music .keys button { flex: 1; }
   .music form input { flex: 1; font-size: 16px; }
 }
+.tv { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); display: grid; grid-template-columns: minmax(0, 280px) minmax(0, 1fr); gap: 12px 24px; align-items: center; }
+.tv .glass { aspect-ratio: 16 / 9; border: 5px solid #23262d; border-radius: 6px; background: #08090b; color: #7f8694; display: grid; place-content: center; justify-items: center; gap: 4px; padding: 10px; text-align: center; overflow: hidden; transition: background .4s; }
+.tv .glass.on { background: #1c3158; color: #f2f5fb; }
+.tv .glass span { max-width: 100%; overflow-wrap: anywhere; }
+.tv .glass span:empty { display: none; }
+#tv-app { font-weight: 600; font-size: 1.15rem; }
+#tv-showing { font-size: .92rem; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.tv .set .note { margin-top: 6px; }
+.tv .buttons { display: grid; gap: 10px; min-width: 0; }
+.tv .keys { display: flex; flex-wrap: wrap; gap: 8px; }
+.tv .loud { display: flex; align-items: center; gap: 12px; }
+.tv form { display: flex; gap: 8px; }
+.tv form input { flex: 1; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+@media (max-width: 800px) { .tv { grid-template-columns: minmax(0, 1fr); } .tv form input { font-size: 16px; } }
 .tips { margin-top: 16px; text-wrap: pretty; }
-@media (prefers-reduced-motion: reduce) { .door .leaf, .lamp *, .scene::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .door .leaf, .lamp *, .scene::before, .tv .glass { transition: none; } }
 @media (max-width: 800px) {
   .mic { grid-column: 1 / -1; }
   .scene { padding: 14px 10px; }

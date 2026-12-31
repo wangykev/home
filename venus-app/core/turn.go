@@ -151,7 +151,8 @@ var (
 	openEnds = set("i wanted to ask", "i want to ask", "wanted to ask you", "want to ask you", "i was going to ask", "i was wondering", "i was thinking", "i have a question",
 		"let me ask", "let me ask you", "let me think", "can you", "could you", "would you", "can i", "could i", "how do i", "how do you", "i want", "i need", "i would like", "id like",
 		"what is", "whats", "who is", "whos", "where is", "how many", "how much", "what about", "how about", "set a timer", "remind me", "like", "so", "well", "i think", "i mean", "you know", "actually", "wait", "hold on", "one second", "hang on",
-		"play", "play some", "play the song", "play a song", "play something", "play me", "put on", "listen to", "i want to listen to", "skip to", "turn the volume", "set the volume")
+		"play", "play some", "play the song", "play a song", "play something", "play me", "put on", "listen to", "i want to listen to", "skip to", "turn the volume", "set the volume",
+		"open", "watch", "i want to watch", "search", "search for", "search youtube", "search youtube for", "open youtube and")
 )
 
 // Whole answers and requests of one word.

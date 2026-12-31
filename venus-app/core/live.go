@@ -213,7 +213,7 @@ type live struct {
 	feeds      map[string][]feed
 	feedClient *http.Client // Holds no key, so it may follow redirects.
 	write      writer       // The everyday key, for wording a rundown.
-	music      bool         // Something here can play music.
+	music, tv  bool         // Something here can play music, or is a TV.
 }
 
 func newLive(key, place string) *live {
@@ -226,7 +226,12 @@ func newLive(key, place string) *live {
 // style tells the everyday key what can be looked up.
 func (l *live) style(asked bool) string {
 	self := selfStyle
-	if l.music {
+	switch {
+	case l.music && l.tv:
+		self = strings.Replace(self, cantPlay, "You can play music and control the TV, but you can't choose a show inside an app", 1)
+	case l.tv:
+		self = strings.Replace(self, cantPlay, "You can control the TV, but you can't play music", 1)
+	case l.music:
 		self = strings.Replace(self, cantPlay, "You can play music, but you can't play video", 1)
 	}
 	style := fmt.Sprintf(clockStyle, clock(l.place)) + self + calcStyle + priceStyle + tableStyle

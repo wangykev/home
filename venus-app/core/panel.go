@@ -52,7 +52,9 @@ type panelConfig struct {
 	wall     wall    // The split-flap board, or nil.
 	home     devices // Home Assistant, or nil.
 
-	player player // Plays music, or nil.
+	player player      // Plays music, or nil.
+	tv     television  // The TV, or nil.
+	videos videoFinder // Finds a YouTube video to play, or nil to only search.
 
 	room       *virtualHome      // Virtual mode's pretend living room, or nil.
 	ears       transcriber       // For the browser's microphone in virtual mode, or nil.
@@ -102,18 +104,20 @@ type attempts struct {
 
 type panel struct {
 	panelConfig
-	hub     *hub
-	chat    *conversation
-	timers  *timers
-	bar     *bar
-	tick    time.Duration // How often a timer on the board is checked.
-	saved   stateFile
-	voice   *voiceFile
-	board   *board
-	home    *homeLink
-	digest  [32]byte
-	streams atomic.Int32
-	unmuted int // The volume before muting. Held with chat.turn.
+	hub       *hub
+	chat      *conversation
+	timers    *timers
+	bar       *bar
+	tick      time.Duration // How often a timer on the board is checked.
+	saved     stateFile
+	voice     *voiceFile
+	board     *board
+	home      *homeLink
+	digest    [32]byte
+	streams   atomic.Int32
+	unmuted   int      // The volume before muting. Held with chat.turn.
+	pick      songPick // The last song asked for, in case it was wrong. Held with chat.turn.
+	lastMedia string   // "Music" or "TV", whichever was used last. Held with chat.turn.
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -134,8 +138,11 @@ func newPanel(c panelConfig) *panel {
 	if live, ok := c.player.(interface{ onChange(func()) }); ok {
 		live.onChange(p.hub.wake)
 	}
-	if c.player != nil && c.lookups != nil {
-		c.lookups.music = true
+	if live, ok := c.tv.(interface{ onChange(func()) }); ok {
+		live.onChange(p.hub.wake)
+	}
+	if c.lookups != nil {
+		c.lookups.music, c.lookups.tv = c.player != nil, c.tv != nil
 	}
 	if c.dataDir != "" {
 		p.saved.file = filepath.Join(c.dataDir, "now.json")
@@ -207,6 +214,10 @@ func panelFromEnv() *panel {
 	c := panelConfig{dataDir: dataDir(), voiceDir: os.Getenv("VENUS_VOICE_CONFIG_DIR")}
 	if h := homeFromEnv(); h != nil {
 		c.wall, c.home = h, h
+		if tv := tvFromEnv(h); tv != nil {
+			c.tv, c.videos = tv, youtubeFinder(youtubeSearchURL, keyFromEnv("VENUS_YOUTUBE_KEY_FILE"))
+			go tv.watch()
+		}
 	}
 	password, ok := readSecret("VENUS_WEB_PASSWORD_FILE")
 	if ok && password != "" && len(password) < minPassword {
@@ -360,6 +371,7 @@ type status struct {
 	Timers []timer     `json:"timers"`
 	Door   *door       `json:"door,omitempty"`
 	Music  *playing    `json:"music,omitempty"`
+	TV     *screen     `json:"tv,omitempty"`
 }
 
 func (p *panel) status() status {
@@ -373,6 +385,10 @@ func (p *panel) status() status {
 	if p.player != nil {
 		now := p.player.now()
 		s.Music = &now
+	}
+	if p.tv != nil {
+		now := p.tv.now()
+		s.TV = &now
 	}
 	return s
 }
@@ -769,6 +785,7 @@ func (p *panel) mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/lights", p.guard(p.readLights))
 	mux.HandleFunc("POST /api/lights", p.guard(p.changeLight))
 	mux.HandleFunc("POST /api/music", p.guard(p.changeMusic))
+	mux.HandleFunc("POST /api/tv", p.guard(p.changeTV))
 	mux.HandleFunc("PUT /api/settings", p.guard(p.saveSettings))
 	p.mountRoom(mux)
 }

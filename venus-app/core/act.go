@@ -241,7 +241,7 @@ func (p *panel) settle(ctx context.Context, x *exchange, text, answer string) (s
 func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (string, error) {
 	think := func(style string) (string, error) { return p.think(ctx, x, text, style, true) }
 	if p.home == nil {
-		answer, err := think(p.musicStyle())
+		answer, err := think(p.musicStyle() + p.tvStyle())
 		if err != nil || x.live {
 			return answer, err
 		}
@@ -276,7 +276,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 	if p.room != nil {
 		style += roomStyle
 	}
-	style += p.musicStyle()
+	style += p.musicStyle() + p.tvStyle()
 	answer, err := think(style)
 	if err != nil {
 		// Without Gemini, Home Assistant's own reason is the useful one.

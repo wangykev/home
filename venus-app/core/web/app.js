@@ -262,6 +262,7 @@ function apply(next) {
   renderTimers();
   renderDoor();
   renderMusic();
+  renderTV();
   catchUp();
   renderStatus();
   if (next.events.length && next.events[next.events.length - 1].id !== lastEvent) { pollBar(); if (app.virtual) { pollBoard(); pollLights(); } }

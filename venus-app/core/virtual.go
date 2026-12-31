@@ -486,6 +486,7 @@ func useKeyFiles(folder string) {
 		"VENUS_SEARCH_KEY_FILE":            "gemini-search.key",
 		"VENUS_ELEVENLABS_KEY_FILE":        "elevenlabs.key",
 		"VENUS_SOLOIST_KEY_FILE":           "soloist.key",
+		"VENUS_YOUTUBE_KEY_FILE":           "youtube.key",
 		"VENUS_SPOTIFY_ID_FILE":            "spotify.id",
 		"VENUS_SPOTIFY_SECRET_FILE":        "spotify.secret",
 		"VENUS_ELEVENLABS_BACKUP_KEY_FILE": "elevenlabs2.key",
@@ -515,12 +516,17 @@ func virtualPanel() *panel {
 		useKeyFiles(keyFolder)
 	}
 	room := newVirtualHome()
-	c := panelConfig{dataDir: os.Getenv("VENUS_DATA_DIR"), wall: &demoWall{}, home: room, room: room, player: newPretendPlayer(),
+	c := panelConfig{dataDir: os.Getenv("VENUS_DATA_DIR"), wall: &demoWall{}, home: room, room: room, player: newPretendPlayer(), tv: newPretendTV(),
 		respond: geminiFromEnv(), lookups: liveFromEnv()}
 	spotify := spotifyFromEnv(filepath.Join("..", "build", "spotify"), filepath.Join(keyFolder, "soloist"))
 	if spotify != nil {
 		c.player = spotify
 	}
+	if tv := tvFromEnv(homeFromEnv()); tv != nil { // The real one, in the pretend room.
+		c.tv = tv
+		go tv.watch()
+	}
+	c.videos = youtubeFinder(youtubeSearchURL, keyFromEnv("VENUS_YOUTUBE_KEY_FILE"))
 	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
 	if v, ok := c.mouth.(*pocketSpeech); ok {
 		go v.warm()

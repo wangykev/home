@@ -366,6 +366,39 @@ async function changeMusic(body) {
   try { status.music = await call('POST', '/api/music', body); status.now = new Date(Date.now() + skew).toISOString(); renderMusic(); return true; } catch (err) { $('music-note').textContent = err.message; }
 }
 
+/* ---------- TV ---------- */
+
+let tvHold = 0; // Until when a volume being dragged is left alone.
+
+function renderTV() {
+  const t = status?.tv;
+  $('tv').hidden = !t;
+  if (!t) return;
+  const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  $('tv-screen').classList.toggle('on', t.on);
+  put('tv-app', t.on ? t.app || 'Home screen' : 'Off');
+  put('tv-showing', [t.showing, t.paused ? 'Paused' : ''].filter(Boolean).join(' · '));
+  put('tv-note', [t.note, t.muted ? 'Muted' : ''].filter(Boolean).join(' · '));
+  put('tv-power', t.on ? 'Turn off' : 'Turn on');
+  put('tv-play', t.paused ? 'Play' : 'Pause');
+  $('tv-play').disabled = !t.on || !t.app;
+  $('tv-home').disabled = !t.on || !t.app;
+  $('tv-volume').disabled = !t.on || t.volume < 0;
+  if (Date.now() > tvHold) $('tv-volume').value = Math.max(t.volume, 0);
+}
+
+// A refusal, such as Netflix ignoring commands, comes back as words.
+async function changeTV(body) {
+  const before = JSON.stringify(status.tv);
+  try {
+    const got = await call('POST', '/api/tv', body);
+    status.tv = got.tv;
+    renderTV();
+    if (JSON.stringify(got.tv) === before) $('tv-note').textContent = got.said;
+    return true;
+  } catch (err) { $('tv-note').textContent = err.message; }
+}
+
 /* ---------- room ---------- */
 
 const FLAPS = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$&()-+=;":%\'.,/?*';
@@ -498,6 +531,16 @@ function startRoom() {
   $('music-form').addEventListener('submit', async e => {
     e.preventDefault();
     if ($('music-want').value.trim() && await changeMusic({ do: 'play', text: $('music-want').value })) $('music-want').value = '';
+  });
+  $('tv-power').addEventListener('click', () => changeTV({ do: status.tv.on ? 'off' : 'on' }));
+  $('tv-play').addEventListener('click', () => changeTV({ do: status.tv.paused ? 'play' : 'pause' }));
+  $('tv-home').addEventListener('click', () => changeTV({ do: 'home' }));
+  $('tv-apps').addEventListener('click', e => { if (e.target.dataset.app) changeTV({ do: 'open', text: e.target.dataset.app }); });
+  $('tv-volume').addEventListener('input', () => { tvHold = Date.now() + 3000; });
+  $('tv-volume').addEventListener('change', async e => { await changeTV({ do: 'volume', volume: Number(e.target.value) }); tvHold = 0; renderTV(); });
+  $('tv-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    if ($('tv-want').value.trim() && await changeTV({ do: 'youtube', text: $('tv-want').value })) $('tv-want').value = '';
   });
   setInterval(() => { if (status?.music?.on && !$('room').hidden) $('music-at').value = songAt(status.music) / status.music.long; }, 1000);
   // A timer counting on the board changes it every few seconds.

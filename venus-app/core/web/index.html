@@ -102,11 +102,36 @@
             <button type="submit">Play this</button>
           </form>
         </div>
+        <div id="tv" class="tv" role="group" aria-label="TV" hidden>
+          <div class="set">
+            <div id="tv-screen" class="glass"><span id="tv-app"></span><span id="tv-showing"></span></div>
+            <p id="tv-note" class="note" role="status"></p>
+          </div>
+          <div class="buttons">
+            <div class="keys">
+              <button id="tv-power" type="button">Turn on</button>
+              <button id="tv-play" type="button">Pause</button>
+              <button id="tv-home" type="button">Home screen</button>
+            </div>
+            <div class="keys" id="tv-apps">
+              <button type="button" data-app="YouTube">YouTube</button>
+              <button type="button" data-app="Netflix">Netflix</button>
+              <button type="button" data-app="Disney Plus">Disney+</button>
+              <button type="button" data-app="Spotify">Spotify</button>
+            </div>
+            <label class="loud">Volume <input id="tv-volume" type="range" min="0" max="100"></label>
+            <form id="tv-form">
+              <label class="sr" for="tv-want">Search YouTube</label>
+              <input id="tv-want" maxlength="150" placeholder="Search YouTube" autocomplete="off">
+              <button type="submit">Search</button>
+            </form>
+          </div>
+        </div>
         <div id="said" class="said" aria-live="polite" hidden>
           <p id="said-q" class="note"></p>
           <p id="said-a"></p>
         </div>
-        <p class="note tips">Try “turn on lights 1 and 3”, “make the lights blue”, “set light 2 to 40%”, “is the door open?”, “play some jazz”, “turn the music down”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
+        <p class="note tips">Try “turn on lights 1 and 3”, “make the lights blue”, “set light 2 to 40%”, “is the door open?”, “play some jazz”, “that’s the wrong song”, “play cat videos on YouTube”, “turn off the TV”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
       </section>
 
       <section id="talk" class="panel talk" role="tabpanel" aria-labelledby="tab-talk" tabindex="-1">
@@ -194,7 +219,8 @@
           <div><dt>Turn on, turn off, set, dim</dt><dd>“Turn off the bedroom light”. Hints like “it’s dark in here” work too</dd></div>
           <div><dt>Show me the ingredients, the next step, the timer</dt><dd>While you cook or build something. “Next page” turns a long list</dd></div>
           <div><dt>Show me my alcohol, the mixers, the shopping list</dt><dd>What’s in your bar, or what to buy for a party</dd></div>
-          <div><dt>Play, pause, next song, turn it up</dt><dd>“Play Yellow by Coldplay”. Other questions leave the music on. “Show me what’s playing” puts the song on the board</dd></div>
+          <div><dt>Play, pause, next song, turn it up</dt><dd>“Play Yellow by Coldplay”. Other questions leave the music on. “Show me what’s playing” puts the song on the board. Say “wrong song” and Venus corrects it, or asks which of a few you meant</dd></div>
+          <div><dt>Turn on the TV, open Netflix, play … on YouTube</dt><dd>“Turn it down” is for whichever of the TV and the music you used last</dd></div>
           <div><dt>Take that down, clear the board</dt><dd>Removes Venus’s message, or blanks everything</dd></div>
         </dl>
       </section>

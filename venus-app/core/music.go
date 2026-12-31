@@ -124,6 +124,7 @@ var (
 	songKinds   = phrases("the song", "the song called", "a song called", "song", "the track", "the album", "album", "some", "a little", "a song by", "songs by", "some songs by", "music by", "some music by", "something by", "anything by", "the artist", "the band")
 	otherOrders = phrases("turn", "switch", "set", "dim", "brighten", "make", "put", "stop", "pause", "skip", "play", "start", "resume", "tell", "show", "what", "whats", "how", "lock", "change", "mute", "remind", "cancel", "add")
 	sharedVerbs = phrases("turn off", "switch off", "shut off", "stop", "turn down", "turn up", "turn on")
+	sounds      = set("the music", "music", "the tv", "tv", "the television")
 	shortened   = set("", "mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "ft", "feat", "vol", "pt", "no")
 	stopHints   = []string{" stop ", " pause ", " off ", " quiet ", " silence ", " enough ", " shut ", " kill ", " cut ", " mute ", " end ", " no more ", " dont want ", " turn it down "}
 )
@@ -288,13 +289,17 @@ func (p *panel) musicSays(text string) (musicAsk, bool) {
 			return musicAsk{do: "play", want: wishFor(commandWords(text)[1:]), loose: true}, true
 		}
 	}
+	if a, ok := p.wrongSays(text); ok {
+		return a, true
+	}
 	return musicAsked(text, now, busy)
 }
 
 // music carries out a request about music, alone or beside one other request.
 func (p *panel) music(ctx context.Context, x *exchange) (string, bool, error) {
-	if a, ok := p.musicSays(x.Question); ok && a.do != "play" {
-		said, err := p.doMusic(ctx, x, x.Question, a)
+	one, plays := p.mediaSays(x.Question, "")
+	if one != nil && !plays {
+		said, err := one(ctx, x)
 		return said, true, err
 	}
 	if first, second, ok := p.musicAnd(x.Question); ok {
@@ -302,12 +307,8 @@ func (p *panel) music(ctx context.Context, x *exchange) (string, bool, error) {
 		for _, part := range []string{first, second} {
 			var one string
 			var err error
-			a, ok := p.musicSays(part)
-			if !ok && x.Note == "Music" {
-				a, ok = musicAsked(part, p.player.now(), true) // "Play Hello and turn it up."
-			}
-			if ok {
-				one, err = p.doMusic(ctx, x, part, a)
+			if do, _ := p.mediaSays(part, x.Note); do != nil {
+				one, err = do(ctx, x)
 			} else {
 				one, err = p.answerOrAct(ctx, x, part)
 			}
@@ -324,18 +325,38 @@ func (p *panel) music(ctx context.Context, x *exchange) (string, bool, error) {
 		}
 		return strings.Join(said, " "), true, nil
 	}
-	a, ok := p.musicSays(x.Question)
-	if !ok {
+	if one == nil {
 		return "", false, nil
 	}
-	said, err := p.doMusic(ctx, x, x.Question, a)
+	said, err := one(ctx, x)
 	return said, true, err
+}
+
+// mediaSays returns what carries out a request about the TV or the music, or
+// nil. plays is whether the request holds a title, which can contain "and".
+// before is what the first half of the same request was about.
+func (p *panel) mediaSays(text, before string) (do func(context.Context, *exchange) (string, error), plays bool) {
+	music := func(a musicAsk) func(context.Context, *exchange) (string, error) {
+		return func(ctx context.Context, x *exchange) (string, error) { return p.doMusic(ctx, x, text, a) }
+	}
+	if before == "Music" && p.player != nil { // "Play Hello and turn it up."
+		if a, ok := musicAsked(text, p.player.now(), true); ok {
+			return music(a), a.do == "play"
+		}
+	}
+	if a, ok := p.tvSays(text); ok {
+		return func(ctx context.Context, x *exchange) (string, error) { return p.doTV(ctx, x, text, a) }, a.do == "youtube" || a.do == "open"
+	}
+	if a, ok := p.musicSays(text); ok && (a.do != "video" || p.tv == nil) {
+		return music(a), a.do == "play"
+	}
+	return nil, false
 }
 
 // musicAnd splits "turn off the lights and play some jazz". "Rock and roll"
 // stays whole, because no request starts with "roll".
 func (p *panel) musicAnd(text string) (first, second string, ok bool) {
-	if p.player == nil {
+	if p.player == nil && p.tv == nil {
 		return "", "", false
 	}
 	w := split(text)
@@ -356,16 +377,28 @@ func (p *panel) musicAnd(text string) (first, second string, ok bool) {
 		// "Turn off the music and the lights" says the verb once.
 		if n := left.opens(sharedVerbs); n > 0 && right.opens(otherOrders) == 0 {
 			lights := func(w words) bool { return slices.ContainsFunc(w, func(x word) bool { return lampWords[x.key] }) }
-			if k := right.keys(); lights(left) && (k == "the music" || k == "music") || lights(right) && right.only(lightWords, numbersOnly()) {
+			if sounds[right.keys()] || lights(right) && right.only(lightWords, numbersOnly()) {
 				right = append(append(words{}, left[:n]...), right...)
 			}
 		}
-		if !sentence && right.opens(otherOrders) == 0 || !sentence && left.opens(otherOrders) == 0 {
+		if m := tvInside.FindStringSubmatch(left.keys() + " and " + right.keys()); m != nil && !sentence && p.tv != nil && m[2] == right.keys() {
+			if _, ok := appNamed(m[1]); ok {
+				continue // "Open YouTube and play cat videos" is one request.
+			}
+		}
+		order := func(w words) bool {
+			if w.opens(otherOrders) > 0 {
+				return true
+			}
+			_, ok := tvAsked(w.raw())
+			return ok && p.tv != nil
+		}
+		if !sentence && (!order(left) || !order(right)) {
 			continue
 		}
-		_, one := p.musicSays(left.raw())
-		_, two := p.musicSays(right.raw())
-		if one || two {
+		one, _ := p.mediaSays(left.raw(), "")
+		two, _ := p.mediaSays(right.raw(), "")
+		if one != nil || two != nil {
 			return left.raw(), right.raw(), true // raw drops what ends a sentence.
 		}
 	}
@@ -375,7 +408,7 @@ func (p *panel) musicAnd(text string) (first, second string, ok bool) {
 func (p *panel) doMusic(ctx context.Context, x *exchange, text string, a musicAsk) (string, error) {
 	x.Note = "Music"
 	now := p.player.now()
-	did := func(what string) { p.hub.log("good", "%s", what) }
+	did := func(what string) { p.lastMedia = "Music"; p.hub.log("good", "%s", what) }
 	level := func(n int) (string, error) {
 		n = max(min(n, 100), 0)
 		if err := p.player.setVolume(ctx, n); err != nil {
@@ -399,6 +432,10 @@ func (p *panel) doMusic(ctx context.Context, x *exchange, text string, a musicAs
 		step = volumeStep
 	}
 	switch a.do {
+	case "wrong":
+		return p.correct(ctx, x, text)
+	case "pick":
+		return p.playPick(ctx, p.pick.options[a.level])
 	case "later":
 		return "I can only change the music right away for now.", nil
 	case "video":
@@ -466,13 +503,14 @@ func (p *panel) doMusic(ctx context.Context, x *exchange, text string, a musicAs
 			return strings.TrimSpace(ask), nil
 		}
 		if _, song, ok := strings.Cut(picked, "PLAY:"); ok && err == nil && len(song) <= 200 {
-			want = wishFor(split(song))
+			want = wishFor(split(onlySong(song)))
 		}
 	}
 	if err := p.player.play(ctx, want); err != nil {
 		return "", homeError{err}
 	}
 	did("Started some music")
+	p.pick = songPick{asked: strings.TrimSpace(text), sought: want.Text, got: p.player.now().name()}
 	return "Playing " + p.player.now().name() + ".", nil
 }
 
@@ -488,7 +526,7 @@ func (p *panel) musicOrder(ctx context.Context, x *exchange, order string) (stri
 	fine := true
 	switch a.do {
 	case "play":
-		if a.want = wishFor(split(rest)); a.want.Text == "" {
+		if a.want = wishFor(split(onlySong(rest))); a.want.Text == "" {
 			a.want = wish{}
 		}
 	case "volume":

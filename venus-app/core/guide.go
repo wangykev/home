@@ -397,7 +397,7 @@ func (p *panel) writeGuide(ctx context.Context, x *exchange, what string) (g *gu
 
 // orders reports a reply that is meant for Core, not for the listener.
 func orders(reply string) bool {
-	for _, o := range []string{"DO:", "EDIT:", "KEEP:", "PLAN:", "STEP:", "SHOW:", "TIMER:", "BAR:", "SHOP:", "MUSIC:"} {
+	for _, o := range []string{"DO:", "EDIT:", "KEEP:", "PLAN:", "STEP:", "SHOW:", "TIMER:", "BAR:", "SHOP:", "MUSIC:", "TV:"} {
 		if strings.Contains(reply, o) {
 			return true
 		}
@@ -408,7 +408,7 @@ func orders(reply string) bool {
 // orderLine drops chatter on the lines after an order, which would otherwise
 // end up inside it. Only EDIT: may take several lines.
 func orderLine(reply string) string {
-	for _, o := range []string{"KEEP:", "PLAN:", "STEP:", "SHOW:", "TIMER:", "BAR:", "SHOP:", "MUSIC:"} {
+	for _, o := range []string{"KEEP:", "PLAN:", "STEP:", "SHOW:", "TIMER:", "BAR:", "SHOP:", "MUSIC:", "TV:"} {
 		if i := strings.Index(reply, o); i >= 0 {
 			line, _, _ := strings.Cut(strings.TrimSpace(reply[i+len(o):]), "\n")
 			return o + " " + line
@@ -427,6 +427,10 @@ func (p *panel) command(ctx context.Context, x *exchange, reply string, show fun
 	}
 	if _, what, found := strings.Cut(reply, "MUSIC:"); found {
 		said, err = p.musicOrder(ctx, x, what)
+		return said, true, err
+	}
+	if _, what, found := strings.Cut(reply, "TV:"); found {
+		said, err = p.tvOrder(ctx, x, what)
 		return said, true, err
 	}
 	if _, what, found := strings.Cut(reply, "BAR:"); found {
