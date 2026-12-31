@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Venus answer results</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="description" content="Total votes for the answers of Venus, our home assistant.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../style.css?v=5">
+</head><body>
+<header><svg viewBox="0 0 200 200" aria-hidden="true"><defs><clipPath id="c"><circle cx="100" cy="100" r="96"/></clipPath></defs><g clip-path="url(#c)"><path fill="#e8744a" d="M0 0h200v200H0z"/><path fill="#f59a5b" d="M0 38q55-22 105 0t95-6v32q-50 18-100 0T0 74z"/><path fill="#ffd08a" d="M0 92q50 20 100 2t100 4v22q-55 14-100 0T0 118z"/><path fill="#f59a5b" d="M0 146q60-18 110 0t90-4v22q-50 14-95 2T0 168z"/><path fill="#b3154f" opacity=".35" d="M0 0v200h200v-20A120 120 0 0 1 60 0z"/></g></svg><div class="in"><h1 id="title">Total votes</h1><p id="sub" role="status">Counting the votes…</p></div></header>
+<main><div class="in"><ul class="res" id="list"></ul><p id="how" hidden>For each answer, a 1st is worth 3 points, a 2nd is 2 and a 3rd is 1.</p>
+<div id="more" hidden><h2>Head to head</h2><p id="heads"></p><h2>Answer by answer</h2><ul class="res" id="each"></ul></div>
+<div class="row" style="margin-top:16px"><button class="go" id="again" hidden>Refresh</button><a class="btn" id="back" href="./">Back to the answers</a></div></div></main>
+<footer><div class="in"><p>All the voices are AI-generated, and the answers are made up.</p><p>Votes are stored by Abacus, a free public counter service. Anyone with this link can vote.</p><p>Made with <a href="https://elevenlabs.io">ElevenLabs (elevenlabs.io)</a> and <a href="https://github.com/kyutai-labs/pocket-tts">Pocket TTS by Kyutai</a>.</p></div></footer>
+<script src="answers.js?v=3"></script>
+<script>{
+const points=o=>v=>3-o.indexOf(v);
+const show=async()=>{
+  if(!s.slot&&location.hash!=='#peek'){$('title').textContent='Vote first';$('sub').textContent='The totals open once you have voted on this device.';$('back').textContent='Go vote';return}
+  $('again').hidden=false;$('again').disabled=true;
+  try{const votes=await tally();if(!votes.length){$('title').textContent='No votes yet';$('sub').textContent='Totals will show here once someone votes.';$('again').disabled=false;return}
+    const all=votes.flat().filter(Boolean);
+    const score=os=>KEYS.map(v=>({v,n:[0,1,2].map(i=>os.filter(o=>o[i]===v).length),p:os.reduce((t,o)=>t+points(o)(v),0)})).sort((a,b)=>b.p-a.p);
+    const names=t=>t.filter(x=>x.p===t[0].p).map(x=>NAMES[x.v][0]).join(' and ');
+    const t=score(all),tie=t[0].p===t[1].p;
+    $('title').textContent=tie?"It's a tie":NAMES[t[0].v][0]+' is ahead';
+    $('sub').textContent=(tie?names(t)+' are tied. ':'')+(votes.length===1?'1 person has':votes.length+' people have')+' voted so far.';
+    $('list').innerHTML=t.map(x=>`<li><div><b>${NAMES[x.v][0]}</b> <small>${NAMES[x.v][1]}</small><br><small>1st: ${x.n[0]} · 2nd: ${x.n[1]} · 3rd: ${x.n[2]}</small></div><div><strong>${x.p}</strong> <small>points</small></div><div class="bar"><i style="width:${100*x.p/t[0].p}%"></i></div></li>`).join('');
+    $('heads').innerHTML=[['p','r'],['p','q'],['q','r']].map(([a,b])=>{const w=all.filter(o=>o.indexOf(a)<o.indexOf(b)).length;return`<b>${NAMES[a][0]}</b> ${w}, <b>${NAMES[b][0]}</b> ${all.length-w}`}).join('<br>');
+    $('each').innerHTML=SAID.map(([name],i)=>{const os=votes.map(v=>v[i]).filter(Boolean);return`<li><b>${name}</b><span>${os.length?(x=>x[0].p===x[2].p?'All tied':names(x))(score(os)):'No votes'}</span></li>`}).join('');
+    $('how').hidden=$('more').hidden=false}
+  catch{$('sub').textContent="The votes didn't load. Wait a few seconds, then tap Refresh."}
+  $('again').disabled=false};
+$('again').onclick=show;addEventListener('hashchange',show);show();
+}</script></body></html>

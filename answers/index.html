@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Which voice says it best?</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="description" content="Hear Venus, our home assistant, give ten answers and rank the voices.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../style.css?v=5">
+</head><body>
+<header><svg viewBox="0 0 200 200" aria-hidden="true"><defs><clipPath id="c"><circle cx="100" cy="100" r="96"/></clipPath></defs><g clip-path="url(#c)"><path fill="#e8744a" d="M0 0h200v200H0z"/><path fill="#f59a5b" d="M0 38q55-22 105 0t95-6v32q-50 18-100 0T0 74z"/><path fill="#ffd08a" d="M0 92q50 20 100 2t100 4v22q-55 14-100 0T0 118z"/><path fill="#f59a5b" d="M0 146q60-18 110 0t90-4v22q-50 14-95 2T0 168z"/><path fill="#b3154f" opacity=".35" d="M0 0v200h200v-20A120 120 0 0 1 60 0z"/></g></svg>
+<div class="in"><h1>Which voice says it best?</h1><p>Venus is our home assistant. Hear ten of its answers and rank the three voices for each.</p></div></header>
+<main><div class="in"><h2 id="name"></h2>Rank the three voices 1st, 2nd and 3rd. Eve is here twice: “faster start” says her first few words with a smaller model, so she starts talking sooner.
+<div class="lines" id="lines"></div><p id="quote"></p><ul id="list"></ul><p id="err" role="alert" hidden>That clip didn't load. Check your connection and try again.</p>
+<div class="row" style="margin-top:16px"><button id="prev">Back</button><button class="go" id="next">Next answer</button></div></div>
+<section class="vote"><div class="in"><h2>Your vote</h2><p id="count"></p>
+<div class="row"><button class="go" id="send">Vote</button><a class="btn" id="res" href="results.html" hidden>See total votes</a></div>
+<p id="msg" role="status">You'll see everyone's total after you vote. Your name isn't asked for or saved.</p></div></section></main>
+<footer><div class="in"><p>All the voices are AI-generated, and the answers are made up.</p><p>Votes are stored by Abacus, a free public counter service. Anyone with this link can vote.</p><p>Made with <a href="https://elevenlabs.io">ElevenLabs (elevenlabs.io)</a> and <a href="https://github.com/kyutai-labs/pocket-tts">Pocket TTS by Kyutai</a>.</p></div></footer>
+<script src="answers.js?v=3"></script>
+<script>{
+const PLAY='<svg viewBox="0 0 24 24"><path d="M6 3l15 9-15 9z"/></svg>',STOP='<svg viewBox="0 0 24 24"><path d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>';
+let at=Math.max(0,s.picks.findIndex(p=>!ranked(p))),on=null,busy=false;const audio=new Audio();
+$('lines').innerHTML=SAID.map(([name],i)=>`<button data-i="${i}">${name}</button>`).join('');
+$('list').innerHTML=[0,1,2].map(i=>`<li data-n="${i}"><button class="play"></button><div><b>${NAMES[KEYS[i]][0]}</b><div class="bar"><i></i></div></div><div class="picks">${RANK.map((r,k)=>`<button data-r="${k}" aria-label="${NAMES[KEYS[i]][0]}, ${r}">${r}</button>`).join('')}</div></li>`).join('');
+const draw=()=>{const done=s.picks.filter(ranked).length;
+  [...$('lines').children].forEach((b,i)=>{b.setAttribute('aria-pressed',i===at);b.textContent=SAID[i][0]+(ranked(s.picks[i])?' ✓':'')});
+  $('name').textContent=`Answer ${at+1} of ${SAID.length}`;$('quote').textContent='“'+SAID[at][1]+'”';
+  [...$('list').children].forEach((r,i)=>{const p=r.querySelector('.play');p.innerHTML=on===i?STOP:PLAY;p.setAttribute('aria-label',(on===i?'Stop':'Play')+' '+NAMES[KEYS[i]][0]);
+    if(on!==i)r.querySelector('i').style.width=0;
+    for(const b of r.querySelectorAll('.picks button'))b.setAttribute('aria-pressed',s.picks[at][b.dataset.r]===KEYS[i])});
+  $('prev').disabled=!at;$('next').disabled=at===SAID.length-1;
+  $('count').textContent=done===SAID.length?'All '+done+' answers ranked.':`${done} of ${SAID.length} answers ranked. You can vote with only some of them.`;
+  $('send').textContent=busy?'Saving…':s.slot?'Change my vote':'Vote';
+  $('send').disabled=busy||!done||encode(s.picks)===s.sent;$('res').hidden=!s.slot};
+const stop=()=>{audio.pause();on=null;draw()};
+const play=i=>{on=i;$('err').hidden=true;audio.src=`audio/${String(at+1).padStart(2,'0')}-${KEYS[i]}.mp3`;audio.play().catch(e=>{if(e.name!=='AbortError'){$('err').hidden=false;stop()}});draw()};
+const go=i=>{at=i;stop()};
+audio.onended=stop;
+audio.ontimeupdate=()=>{if(on!==null&&audio.duration)$('list').children[on].querySelector('i').style.width=100*audio.currentTime/audio.duration+'%'};
+$('lines').onclick=e=>{if(e.target.dataset.i)go(+e.target.dataset.i)};
+$('prev').onclick=()=>go(at-1);$('next').onclick=()=>go(at+1);
+$('list').onclick=e=>{const b=e.target.closest('button');if(!b||busy)return;const i=+b.closest('li').dataset.n,v=KEYS[i];
+  if(b.className==='play')return on===i?stop():play(i);
+  const r=+b.dataset.r,had=s.picks[at][r]===v;let p=s.picks[at].map(x=>x===v?null:x);p[r]=had?null:v;
+  // Once two are placed, the last voice can only go in the last place.
+  if(!had&&p.filter(Boolean).length===2)p[p.indexOf(null)]=KEYS.find(x=>!p.includes(x));
+  s.picks[at]=p;save();draw()};
+$('send').onclick=async()=>{busy=true;draw();
+  try{await cast();location.href='results.html'}
+  catch{$('msg').textContent="Your vote didn't save. Wait a few seconds and try again."}
+  busy=false;draw()};
+addEventListener('pageshow',()=>{load();draw()});
+draw();
+}</script></body></html>
