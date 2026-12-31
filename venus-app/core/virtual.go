@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -147,15 +148,37 @@ func numbersOnly() map[string]bool {
 	return out
 }
 
+// numbered undoes "make light to red", which was "make light two red". "Turn the
+// lights to blue" stays as it is.
+func numbered(w words, level int) {
+	for i := 1; i < len(w); i++ {
+		meant := soundsLike[w[i].key]
+		if meant == "" || w[i-1].key != "light" && w[i-1].key != "lights" {
+			continue
+		}
+		last := i == len(w)-1
+		bare := i > 1 && (w[i-2].key == "make" || w[i-2].key == "turn") && w[i-1].key == "light"
+		if w[i].key != "to" || last && level < 0 || !last && (w[i+1].key == "to" || bare && colorOf(w[i+1].key) != "") {
+			w[i].key = meant
+		}
+	}
+}
+
+// quickWhisper uses more of a desktop's processor, and looks at 15 seconds of
+// sound instead of 30 when the sentence fits. That halves the wait.
+func quickWhisper(pcm []byte) []string {
+	flags := []string{"-t", strconv.Itoa(min(max(runtime.NumCPU()/2, 1), 8))}
+	if len(pcm) < 14*16000*2 {
+		flags = append(flags, "-ac", "768")
+	}
+	return flags
+}
+
 // command understands plain sentences about this room, like Home Assistant.
 func (v *virtualHome) command(ctx context.Context, sentence string) (string, error) {
 	level := percentIn(sentence)
 	w := split(percent.ReplaceAllString(sentence, " "))
-	if n := len(w); level < 0 && n > 1 && (w[n-2].key == "light" || w[n-2].key == "lights") {
-		if meant := soundsLike[w[n-1].key]; meant != "" {
-			w[n-1].key = meant
-		}
-	}
+	numbered(w, level)
 	k := " " + w.keys() + " "
 	if strings.Contains(k, " door ") || strings.Contains(k, " doors ") {
 		if !isQuestion(w) || !w.only(doorAsks) {
@@ -308,7 +331,7 @@ var noises = regexp.MustCompile(`\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪`)
 // heard drops what isn't speech.
 func heard(text string) string {
 	text = strings.Trim(oneLine(noises.ReplaceAllString(text, " ")), `"`)
-	if k := strings.TrimSpace(split(text).keys()); k == "" || k == "none" {
+	if k := strings.TrimSpace(split(text).keys()); k == "" || k == "none" || k == "you" { // Whisper hears "you" in silence.
 		return ""
 	}
 	return text
@@ -481,7 +504,7 @@ func virtualPanel() *panel {
 		model = filepath.Join("..", "build", "whisper", "ggml-base.en.bin") // Where get-whisper.sh puts it.
 	}
 	keys := geminiKeys()
-	if c.ears = localWhisper(model); c.ears != nil {
+	if c.ears = whisperWith(model, quickWhisper); c.ears != nil {
 		c.earsLocal = true
 	} else if len(keys) > 0 {
 		c.ears = geminiEars(keys...)

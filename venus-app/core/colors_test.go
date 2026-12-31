@@ -23,6 +23,12 @@ func TestVirtualColors(t *testing.T) {
 		"turn on the blue light":                    "|- - - -",
 		"make the bedroom blue":                     "|- - - -",
 		"make the lights black":                     "|- - - -",
+		"make light to red":                         "Set Living room light 2 to red|- red - -",
+		"make light too red":                        "Set Living room light 2 to red|- red - -",
+		"turn light for green":                      "Set Living room light 4 to green|- - - green",
+		"set light to to blue":                      "Set Living room light 2 to blue|- blue - -",
+		"turn the lights to blue":                   "Set all the living room lights to blue|blue blue blue blue",
+		"set the light to blue":                     "Set all the living room lights to blue|blue blue blue blue",
 		"blue":                                      "|- - - -",
 	} {
 		v := newVirtualHome()

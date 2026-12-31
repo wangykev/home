@@ -157,7 +157,7 @@ func TestRoomIsOnlyVirtual(t *testing.T) {
 }
 
 func TestHeard(t *testing.T) {
-	for text, want := range map[string]string{"NONE": "", "None.": "", "[BLANK_AUDIO]": "", "(wind blowing)": "", " ... ": "", "[MUSIC] Turn it up": "Turn it up", "\"Hello\"\n": "Hello", "Turn on light 1.": "Turn on light 1."} {
+	for text, want := range map[string]string{"NONE": "", "None.": "", "you": "", "You": "", "[BLANK_AUDIO]": "", "(wind blowing)": "", " ... ": "", "[MUSIC] Turn it up": "Turn it up", "\"Hello\"\n": "Hello", "Turn on light 1.": "Turn on light 1."} {
 		if got := heard(text); got != want {
 			t.Errorf("%q = %q", text, got)
 		}
