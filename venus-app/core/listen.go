@@ -53,6 +53,7 @@ const (
 	settleWait = 1200 * time.Millisecond
 	againWait  = 3500 * time.Millisecond // When it has to hear everything again first.
 	mayGoOn    = 3 * time.Second         // After the last word, somebody may still add something.
+	mayGoOnMid = 6 * time.Second         // The same when it sounded far from finished.
 	oftenWait  = 1600 * time.Millisecond // For what usually gets a detail, though it can be whole.
 	nearby     = .4                      // Anybody this much quieter than the speaker is in the background.
 	lateFrames = 47                      // 1.5 s. Somebody still speaking fills more than a third of it.
@@ -269,6 +270,14 @@ func (l *listening) patience() time.Duration {
 	return 2 * time.Second
 }
 
+// linger is how much quiet ends the listening, after the request was passed on.
+func (l *listening) linger() time.Duration {
+	if l.sound >= 0 && l.sound < .1 {
+		return mayGoOnMid
+	}
+	return mayGoOn
+}
+
 // step says whether the request is over.
 func (l *listening) step(ctx context.Context) bool {
 	now, quiet := l.now(), l.quiet()
@@ -388,7 +397,7 @@ func (l *listening) follow(ctx context.Context, frames <-chan []byte, soFar, req
 			l.going, l.calls = false, l.since+15 // A noise, so it takes more the next time.
 			wentOn(false)
 		}
-		if l.settled && l.quiet() >= mayGoOn || now.Sub(l.toldAt) > mostMore || heard >= 2*mostSpeech {
+		if l.settled && l.quiet() >= l.linger() || now.Sub(l.toldAt) > mostMore || heard >= 2*mostSpeech {
 			return nil
 		}
 	}

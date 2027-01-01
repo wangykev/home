@@ -23,8 +23,9 @@ stop. Whisper starts at the pause.
 - **The gain is about half a second**, all in the first row. Most of the rest is waiting for
   Gemini's answer, which varies from minute to minute whoever listens. An earlier
   run the same day averaged 2.30 and 2.74.
-- **Lights** change about 0.5 seconds sooner, but Venus says so no sooner. The page holds every
-  answer until 1.6 seconds after your last word, in case you add something.
+- **Lights** change about 0.5 seconds sooner, but Venus says so no sooner. The page held every
+  answer until 1.6 seconds after your last word, in case you added something. It no longer
+  does, so these numbers are from before that change.
 - **Pauses** aren't cut off less often. Over three runs, a one-second pause
   mid-sentence made Venus ask too early in 17 of 44 with Gemini and 15 of 44 with Whisper.
   She kept listening, and got the whole sentence afterwards in all 17 with Gemini.

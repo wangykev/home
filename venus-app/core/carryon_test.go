@@ -14,7 +14,7 @@ import (
 func TestCarriesOn(t *testing.T) {
 	for _, c := range []struct{ first, second, want string }{
 		{"What's the weather?", "in San Francisco.", carryJoin}, {"Set a timer.", "for ten minutes", carryJoin}, {"What's the weather?", "Tomorrow.", carryJoin}, {"Turn on the lights.", "at 50 percent", carryJoin},
-		{"Turn on light 1.", "and turn off light 2", carryAlso}, {"Turn off the lights.", "and then open Netflix", carryAlso},
+		{"Turn on light 1.", "and turn off light 2", carryAlso}, {"Turn off the lights.", "and then open Netflix", carryAlso}, {"Why is the sky blue?", "and pause the music", carryAlso}, {"Why is the sky blue?", "turn off the lights", carryAlso}, {"Why is the sky blue?", "did you turn off the lights?", carryAsk}, {"Turn off the lights.", "and set a timer for 5 minutes", carryAlso},
 		{"Turn off the lights.", "Please.", carryNo}, {"Turn off the lights.", "Thank you.", carryNo}, {"What's the weather?", "Hey mom, are you coming?", carryNo}, {"What's the weather?", "Babe, where are my keys?", carryNo},
 		{"Turn off the lights.", "and then she left", carryAsk}, {"What's the weather?", "for your trip", carryAsk}, {"Add milk.", "eggs", carryAsk}, {"What's the weather?", "in case he comes over later tonight", carryAsk},
 		{"Turn off the lights.", "and put the dog out", carryAsk}, {"Turn on the lights.", "no wait, turn them off", carryAsk}, {"What's the weather?", "", carryNo},
@@ -32,9 +32,10 @@ func TestCarryOn(t *testing.T) {
 		asked = m[0].Parts[0].Text
 		return reply, fails
 	}})
+	over := false
 	check := func(first, second, what, text string) {
 		t.Helper()
-		if w, s := p.carryOn(context.Background(), first, second); w != what || s != text {
+		if w, s := p.carryOn(context.Background(), first, second, over); w != what || s != text {
 			t.Errorf("%q + %q = %q %q", first, second, w, s)
 		}
 	}
@@ -44,6 +45,28 @@ func TestCarryOn(t *testing.T) {
 	}
 	reply = "ALSO."
 	check("Turn off the lights.", "and tell me a joke", carryAlso, "tell me a joke")
+	reply = "JOIN"
+	check("What is the capital of Peru?", "and how many people live there?", carryAlso, "how many people live there?")
+	for text, want := range map[string]bool{"turn off the light": true, "turn on the TV": true, "how many people live there?": false, "turn off": false} {
+		if justDone(text) != want {
+			t.Errorf("%q: done at once is %v", text, !want)
+		}
+	}
+	for answer, want := range map[string]string{"The TV is on.": "And the TV is on.", "Turned on all the lights": "And turned on all the lights", "Okay, I'll do that.": "Okay, I'll do that."} {
+		if got := andAlso(answer); got != want {
+			t.Errorf("%q became %q", answer, got)
+		}
+	}
+	over, asked = true, "" // While Venus talks, it has to sound added.
+	check("What is the capital of Peru?", "we should order pizza", carryNo, "")
+	if asked != "" {
+		t.Errorf("asked %q", asked)
+	}
+	check("Turn on the lights.", "turn on the TV", carryAlso, "turn on the TV")
+	check("What is the capital of Peru?", "and how many people live there?", carryAlso, "how many people live there?")
+	reply = "NO"
+	check("Turn on the lights.", "on the table", carryNo, "")
+	over = false
 	for _, reply = range []string{"NO", "JOIN, because it fits", ""} {
 		check("Add milk.", "the dog is hungry", carryNo, "")
 	}

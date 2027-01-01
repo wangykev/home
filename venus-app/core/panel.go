@@ -679,6 +679,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 		Stream bool   `json:"stream"` // Send the start of a slow answer first, on its own line.
 		Spoken bool   `json:"spoken"` // They may carry on, which takes it back.
 		First  string `json:"first"`  // What they had asked before they carried on.
+		Also   bool   `json:"also"`   // They added it while Venus was answering.
 		Crowd  bool   `json:"crowd"`  // Others were talking, so some of it may be theirs.
 	}
 	if !receive(w, r, &body) {
@@ -738,6 +739,9 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	if err != nil {
 		finish(http.StatusBadGateway, map[string]string{"error": explain(err)})
 		return
+	}
+	if body.Also && justDone(text) {
+		done.Answer = andAlso(done.Answer)
 	}
 	remembered, ms, talk := p.chat.memory()
 	finish(http.StatusOK, map[string]any{"exchange": done, "remembered": remembered, "memory_ms": ms, "talk": talk})

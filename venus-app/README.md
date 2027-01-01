@@ -115,9 +115,14 @@ Venus doesn't listen while it talks. Press Esc to skip an answer.
   it sounded, and a complete question 1.2 if it might be over. Talking again
   before then carries on the same sentence. It needs Python 3.11 or newer.
   Without it, 0.8 seconds of silence ends most sentences.
-- You can still add to a request until Venus speaks, at least 1.6 seconds after your
-  last word. “Set a timer for 5 minutes… and 30 seconds” becomes one timer. Words
-  decide the clear cases, and Gemini the rest. What sounds meant for somebody else is ignored.
+- Venus answers as soon as it can, and you can add to your request for 3 seconds after your
+  last word, or 6 if you sounded far from finished: “turn on the lights… and turn on the TV”.
+  It finishes a short answer and then answers only what you added. With more than about
+  3 seconds left, it stops and answers all of it again, but a command is just done meanwhile
+  and confirmed afterwards. “Set a timer for 5 minutes… and 30 seconds” becomes one timer.
+  After that it doesn't listen until it has finished talking. What is heard over its voice has
+  to be about as loud as your request, not its own words, and either a clear command or sound
+  added, like “and…”. If in doubt, it is ignored.
 - One sentence can hold several requests, such as “volume down, and remind me to call the
   dentist tomorrow”. Fixed words split the plain ones at once, and Gemini the rest.
   “Turn everything off” is for the lights, the TV and the music, and can have exceptions.

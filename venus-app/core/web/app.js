@@ -448,11 +448,13 @@ function renderMemory() {
     : app.board ? 'Remembers what’s on the board' : app.exchanges.length ? 'Your next question starts fresh' : '';
 }
 
-async function ask(text, spoken, first = '', crowd = false) { // spoken answers are read aloud. first is what this carries on from.
+// spoken answers are read aloud. first is what this carries on from. after is for
+// what they added to an answer, which Venus finishes first.
+async function ask(text, spoken, first = '', crowd = false, after = false) {
   const aloud = () => spoken || $('speak').checked;
   text = text.trim();
   if (!text || asking || !canAsk()) return;
-  hush();
+  if (!after) hush();
   asking = new AbortController();
   $('send').hidden = true;
   $('stop').hidden = false;
@@ -477,13 +479,13 @@ async function ask(text, spoken, first = '', crowd = false) { // spoken answers 
   };
   let told = '', shown = null, voiced = Promise.resolve();
   const signal = asking.signal;
-  carry.first = spoken ? text : '';
+  carry.first = spoken ? text : ''; carry.shown = null;
   const aloudLater = (words, more, who) => {
     const voice = spoken && words.trim() && !more && app.virtual && canSpeak(who) ? voiceFor(words, who) : null;
-    voiced = voiced.then(() => !spoken || heldBack(signal)).then(ok => { if (ok && words) say(words, more, voice, who); else voice?.stop.abort(); });
+    voiced = voiced.then(() => !spoken || heldBack(signal)).then(ok => { if (ok && words) say(words, more || after, voice, who); else voice?.stop.abort(); });
   };
   try {
-    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd }, signal, (start, who) => {
+    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd, also: after && !first }, signal, (start, who) => {
       told = start;
       answer.className = 'a';
       answer.textContent = start;
@@ -497,7 +499,7 @@ async function ask(text, spoken, first = '', crowd = false) { // spoken answers 
     memoryEnds = Date.now() + res.memory_ms;
     // Someone else may have asked something in between.
     if (res.talk === app.talk + 1) app.talk = res.talk;
-    shown = turn(res.exchange, app.exchanges.length - 1);
+    shown = carry.shown = turn(res.exchange, app.exchanges.length - 1);
     pending.replaceWith(...shown);
     answered = Date.now() + 2500;
     setTimeout(renderStatus, 2600);
@@ -510,7 +512,7 @@ async function ask(text, spoken, first = '', crowd = false) { // spoken answers 
     if (carry.next?.first) { pending.remove(); app.talk = -1; } else if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else { again(err.message); if (spoken) { aloudLater(err.message); await voiced; if (carry.next?.first) pending.remove(); } }
   } finally {
     asking = null;
-    carry.first = '';
+    if (!speaking()) carry.first = '';
     $('send').hidden = false;
     $('stop').hidden = true;
     $('clear').disabled = false;

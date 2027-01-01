@@ -192,6 +192,45 @@ func TestFollowPassesOnBothParts(t *testing.T) {
 	}
 }
 
+func TestFollowStopsAfterSilence(t *testing.T) {
+	for score, want := range map[float64]time.Duration{.9: mayGoOn, .03: mayGoOnMid} {
+		stream := &fakeStream{out: make(chan earEvent, 8)}
+		l := &listening{stream: stream, steady: time.Hour, score: func(context.Context, []byte) (float64, error) { return score, nil },
+			voice: func(pcm []byte) (float64, error) { return min(loudness(pcm)*20, 1), nil }}
+		frames := make(chan []byte)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for i := range 2000 {
+				level := int16(20)
+				if i < 25 {
+					level = 3000
+				}
+				if i%3 == 0 {
+					select {
+					case stream.out <- earEvent{text: "Add milk", settled: true}:
+					case <-ctx.Done():
+						return
+					}
+				}
+				select {
+				case frames <- tone(level):
+				case <-ctx.Done():
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		from := time.Now()
+		l.now = func() time.Time { return from.Add(time.Since(from) * 20) }
+		asked := 0
+		err := l.follow(ctx, frames, nil, func(string) { asked++ }, func(bool) {})
+		cancel()
+		if got := l.quiet(); err != nil || asked != 1 || got < want || got > want+time.Second {
+			t.Errorf("score %v: asked %d times and stopped after %v, want %v (%v)", score, asked, got, want, err)
+		}
+	}
+}
+
 func TestFollowFallsBackToWhisper(t *testing.T) {
 	broken := &fakeStream{out: make(chan earEvent, 1)}
 	broken.out <- earEvent{err: quota}

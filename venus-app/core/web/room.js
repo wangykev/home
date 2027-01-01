@@ -9,8 +9,10 @@ const later = ms => new Promise(done => setTimeout(done, ms));
 
 /* ---------- speaker ---------- */
 
-const speaker = { ctx: null, gen: 0, waiting: 0, chain: Promise.resolve(), nodes: new Set(), end: 0, quiet: 0, abort: null, words: null };
+const speaker = { ctx: null, gen: 0, text: '', began: 0, waiting: 0, chain: Promise.resolve(), nodes: new Set(), end: 0, ended: 0, quiet: 0, abort: null, words: null };
 const speaking = () => speaker.waiting > 0;
+// audible starts later, when there is sound, and lasts until the room is quiet.
+const audible = () => speaker.nodes.size > 0 || speaking() && speaker.began > 0 || !!window.speechSynthesis?.speaking || Date.now() < speaker.quiet;
 
 function openSpeaker() {
   speaker.ctx ||= new AudioContext({ sampleRate: RATE });
@@ -46,10 +48,12 @@ function speakAloud(text, more, voice, who) {
   speaker.waiting++;
   speaker.chain = speaker.chain.then(async () => {
     if (gen !== speaker.gen) { voice?.stop.abort(); return; }
+    Object.assign(speaker, { text, began: 0 });
     renderMic(); renderStatus();
     if (!canSpeak(who) || !await playSpeech(text, gen, voice, who)) await browserSpeech(text, gen);
   }).catch(() => {}).finally(() => {
     speaker.waiting--;
+    speaker.ended = Date.now();
     speaker.quiet = Date.now() + 250; // Let the echo in the room fade.
     renderMic(); renderStatus();
   });
@@ -79,6 +83,7 @@ async function playSpeech(text, gen, voice, who) {
         if (!held || !done && held < FIRST) continue;
         bytes = new Uint8Array(await new Blob(early).arrayBuffer());
         early = [];
+        while (gen === speaker.gen && talkingOn()) await later(20); // Not over their words.
         if (gen !== speaker.gen) break;
       } else if (done) break;
       if (odd !== null) { bytes = new Uint8Array(value.length + 1); bytes[0] = odd; bytes.set(value, 1); }
@@ -92,6 +97,7 @@ async function playSpeech(text, gen, voice, who) {
       node.connect(speaker.ctx.destination);
       const at = Math.max(speaker.ctx.currentTime + (played ? .12 : .05), speaker.end);
       node.start(at);
+      if (!played) speaker.began = Date.now();
       speaker.end = at + buffer.duration;
       speaker.nodes.add(node);
       node.onended = () => speaker.nodes.delete(node);
@@ -154,50 +160,113 @@ function closeMic(note = '') {
   renderMic(); renderStatus();
 }
 
-/* Somebody may carry on: "add milk… and eggs". So Venus keeps listening until
-   it speaks, and holds its answer while they talk. Core decides whether what
-   they add belongs to the request or is for somebody else in the room. */
+/* Somebody may carry on: "add milk… and eggs". Venus answers as soon as it can,
+   and they can add to it for 3 seconds after their last word. Later talk isn't
+   listened to until Venus has finished, however long the answer takes, because
+   it is more often a conversation. Core decides whether what they add belongs to
+   the request or is for somebody else in the room. */
 
-const MORE = 3000, SETTLED = 1600; // After their last word, in ms.
-const listenUntil = last => Math.max(last + MORE, Date.now() + 1500); // Also after a long wait.
-const carry = { first: '', last: 0, until: 0, peak: 0, since: 0, judging: false, next: null };
+const MORE = 3000; // After their last word, in ms.
+const UNFINISHED = 6000; // The same when it sounded far from finished.
+const LONG = 3000; // An answer with more left than this isn't worth finishing first.
+const listenUntil = (last, sound = -1) => last + (sound >= 0 && sound < .1 ? UNFINISHED : MORE);
+const carry = { first: '', last: 0, until: 0, peak: 0, since: 0, judging: false, next: null, shown: null };
 
-const mayCarry = () => !!asking && !!carry.first && !speaking();
+const mayCarry = () => !!carry.first && (Date.now() < Math.max(carry.until, overVoice.until) || carrying());
 const carrying = () => (carry.judging || !!turnBuffer.frames || !!live?.going) && Date.now() - carry.since < 8000
   || Date.now() < carry.until && (live?.first ? live.recent : turnBuffer.recent).filter(Boolean).length > 1; // The start of a word.
 
-// heldBack waits until it is clear that they have nothing to add. It returns
-// false if they did, so this answer isn't needed.
+// talkingOn is whether an answer should wait for them, though not for long, in
+// case it is somebody else.
+const talkingOn = () => mic.on && !!carry.first && Date.now() < carry.until + 1500 && carrying();
+
+// heldBack waits while they are talking. It returns false if they added to the
+// request, so this answer isn't needed.
 async function heldBack(signal) {
-  while (!signal.aborted && mic.on && carry.first && (carrying() || Date.now() < carry.last + SETTLED)) await later(40);
+  while (!signal.aborted && talkingOn()) await later(40);
   return !signal.aborted;
+}
+
+// Venus hears itself a little, though the browser takes most of it out. So while
+// it talks, only what is about as loud as their request was gets through, along
+// with the moment before. The rest becomes silence.
+const AHEAD = 12, SILENCE = new Int16Array(512);
+const overVoice = { queue: [], recent: [], until: 0, at: 0, loud: 0, soft: 0 };
+
+function withoutVoice(frame) {
+  const o = overVoice;
+  // Once they are talking, the softer end of the sentence counts too.
+  o.recent.push(frame.level > Math.max(.012, carry.peak * (Date.now() < o.until ? .18 : .3)));
+  if (o.recent.length > 6) o.recent.shift();
+  if (o.recent.filter(Boolean).length >= 3) o.loud = Date.now();
+  if (frame.level > Math.max(.012, carry.peak * .08)) o.soft = Date.now();
+  if (!audible()) {
+    const rest = o.queue.map(passed);
+    o.queue = [];
+    return [...rest, frame];
+  }
+  const now = Date.now();
+  if (o.recent.filter(Boolean).length >= 3 && (now < carry.until || now < Math.min(o.until, carry.until + 5000) || carrying())) { o.until = now + 700; o.at = now; }
+  o.queue.push(frame);
+  return o.queue.length > AHEAD ? [passed(o.queue.shift())] : [];
+}
+const passed = frame => Date.now() < overVoice.until ? frame : { pcm: SILENCE, level: 0, none: true };
+
+// echoed is whether these are Venus's own words.
+function echoed(text) {
+  const plain = s => s.toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(' ').filter(Boolean);
+  const heard = plain(text), said = ` ${plain(speaker.text).join(' ')} `;
+  if (heard.length < 3) return heard.every(w => said.includes(` ${w} `));
+  const pairs = heard.slice(1).map((w, i) => `${heard[i]} ${w}`);
+  return pairs.filter(p => said.includes(` ${p} `)).length >= pairs.length * .6;
 }
 
 // addMore is called with what they said next, and with both parts together when
 // they were heard that way.
 async function addMore(text, last, peak, whole = '') {
-  const first = carry.first, job = asking;
+  const first = carry.first, over = overVoice.at > carry.since - 1500;
   // Somebody across the room, or a TV.
-  if (peak < carry.peak * .2) return;
+  if (peak < carry.peak * .2 || speaker.text && echoed(text)) return;
   carry.judging = true;
   try {
-    const got = await call('POST', '/api/more', { first, second: text, whole });
-    if (asking !== job || carry.first !== first || got.what === 'no') return;
+    const got = await call('POST', '/api/more', { first, second: text, whole, over });
+    if (carry.first !== first) return;
+    if (got.what === 'no') { // Once Venus has finished, anything is a new request.
+      if (!asking && !over && !speaking()) {
+        Object.assign(carry, { last, until: listenUntil(last), peak });
+        ask(text, true);
+      }
+      return;
+    }
+    const job = asking; // It may have been answered meanwhile.
     carry.first = '';
-    carry.next = { text: got.text, first: got.what === 'join' ? first : '', last, peak };
-    if (got.what === 'join') job.abort();
+    // A long answer is given again, to all of it. A short one is soon over.
+    const again = !got.does && !job && longLeft(), join = got.what === 'join' || again;
+    carry.next = { text: join ? got.whole : got.text, first: join ? first : '', last, peak };
+    if (job) {
+      if (join) job.abort();
+      return;
+    }
+    if (again || join && !speaker.began) stopSpeaking();
+    if (join) { // The answer to both replaces this one.
+      carry.shown?.forEach(n => n.remove());
+      app.talk = -1;
+    }
+    nextPart();
   } catch { /* Then only the first part counts. */ } finally { carry.judging = false; }
 }
 
-// nextPart asks what they added, once the request before it is over.
-async function nextPart() {
+// longLeft guesses from the words, because the sound may not all be made yet.
+const longLeft = () => speaking() && speaker.text.split(' ').length * 360 - (speaker.began ? Date.now() - speaker.began : 0) > LONG;
+
+// nextPart asks what they added, once the request before it is over. Its answer
+// comes after what Venus is still saying.
+function nextPart() {
   const next = carry.next;
   carry.next = null;
-  if (!next) return;
-  if (!next.first) while (speaking()) await later(50);
-  if (asking) return;
+  if (!next || asking) return;
   Object.assign(carry, { last: next.last, until: listenUntil(next.last), peak: next.peak });
-  ask(next.text, true, next.first);
+  ask(next.text, true, next.first, false, speaking() || !next.first);
 }
 
 /* A speech service can hear the words as they are spoken. Then Core decides when
@@ -242,16 +311,16 @@ function hearLive(d) {
     live.going = d.more;
     return;
   }
-  const last = Date.now() - (d.ago || 0);
+  const last = Date.now() - (d.ago || 0), open = mayCarry(); // Also when Venus finished before they did.
   if (d.text) {
     live.first = d.text;
     if (trial) { trialEnded({ score: d.sound, wait: 0, ends: 0, by: d.by, text: d.text, frames: live.frames }, d.ago); return; }
-    Object.assign(carry, { last, until: listenUntil(last), peak: live.peak });
+    Object.assign(carry, { last, until: listenUntil(last, d.sound), peak: live.peak });
     ask(d.text, true, '', d.crowd);
   } else if (d.whole) {
     live.going = false;
     if (trial) { trialMore(d.second); return; }
-    if (mayCarry()) addMore(d.second, last, live.peak, d.whole);
+    if (open) addMore(d.second, last, live.peak, d.whole);
   } else {
     if (d.error) mic.note = d.error;
     endLive();
@@ -285,24 +354,45 @@ function background() {
   return past.length < 20 ? (m?.on ? .035 : 0) : Math.min(past.sort((a, b) => a - b)[Math.floor(past.length * .9)], .05);
 }
 
-function hearFrame({ pcm, level }) {
+function hearFrame(frame) {
   if (!mic.on) return;
+  for (const f of withoutVoice(frame)) hearNext(f);
+}
+
+function hearNext({ pcm, level, none }) {
   const t = turnBuffer;
   const more = mayCarry();
-  if (asking && !more || speaking() || Date.now() < speaker.quiet) {
+  if (carry.first && !more) { // It's over, so the next words are a new request.
+    carry.first = '';
+    if (live?.first) endLive();
+    t.tail = overVoice.at > speaker.began && Date.now() - overVoice.loud < 1000;
+  }
+  if (!more && (asking || speaking() || Date.now() < speaker.quiet)) {
     if (live) endLive();
     if (t.frames || t.before.length) resetTurn();
+    t.tail = Date.now() - overVoice.loud < 1000;
     setMic(speaking() ? 'speaking' : asking ? 'thinking' : 'follow_up');
     return;
   }
+  if (t.tail) { // The rest of what somebody said while Venus talked isn't a request.
+    t.tail = Date.now() - overVoice.soft < 500;
+    return;
+  }
   if (live) {
-    setMic(more && !live.going ? 'thinking' : 'capturing');
+    setMic(live.going || !more ? 'capturing' : speaking() ? 'speaking' : 'thinking');
     feedLive(pcm, level);
+    return;
+  }
+  if (none && !t.frames) { // Says nothing about how loud the room is.
+    setMic('speaking');
+    t.before.push(pcm);
+    if (t.before.length > 14) t.before.shift();
+    t.recent = [];
     return;
   }
   t.floor = Math.min(level < t.floor ? level : t.floor * 1.01 + 1e-6, .03);
   if (!t.frames) {
-    setMic(more ? 'thinking' : 'follow_up');
+    setMic(!more ? 'follow_up' : speaking() ? 'speaking' : 'thinking');
     t.before.push(pcm);
     if (t.before.length > 14) t.before.shift();
     t.levels.push(level);
@@ -310,11 +400,11 @@ function hearFrame({ pcm, level }) {
     const back = background();
     t.recent.push(level > Math.max(.012, t.floor * 3.5, back * 1.6));
     if (t.recent.length > 6) t.recent.shift();
-    if (t.recent.filter(Boolean).length < 4 || more && (carry.judging || Date.now() > carry.until)) return;
+    if (t.recent.filter(Boolean).length < 4 || more && (app.hears || carry.judging || Date.now() > carry.until)) return;
     if (more) carry.since = Date.now();
     t.frames = t.before; t.before = []; t.voiced = 4; t.silent = 0; t.recent = []; t.back = back; t.voice = 0; t.levels.splice(-10);
     mic.note = '';
-    if (app.hears && !more) { mic.words = ''; goLive(t.frames); resetTurn(); setMic('capturing'); return; }
+    if (app.hears) { mic.words = ''; goLive(t.frames); resetTurn(); setMic('capturing'); return; }
     if (trial) trialBegan();
     setMic('capturing');
     return;
