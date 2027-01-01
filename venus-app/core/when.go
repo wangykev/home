@@ -199,8 +199,8 @@ func (p *panel) wait(x *exchange, text string) (said string, ok bool, err error)
 			return "", false, nil // At a time as well.
 		}
 		one.Do, one.Alarm, one.Text, one.Link = false, r.Alarm, r.Text, r.Link
-	case aboutDoors(w) && doorCommand(w):
-		return "", true, homeError{doorsOff}
+	case p.doorLater(do) != nil:
+		return "", true, p.doorLater(do)
 	}
 	p.plans.asking = nil
 	if _, err := p.plans.add(one); err != nil {

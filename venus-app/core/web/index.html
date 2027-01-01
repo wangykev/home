@@ -85,6 +85,25 @@
             </div>
           </div>
         </div>
+        <div id="entry" class="entry" role="group" aria-label="Front door" hidden>
+          <div>
+            <p class="name">Front door</p>
+            <p id="entry-state" class="note" role="status"></p>
+          </div>
+          <div class="keys">
+            <button id="entry-unlock" type="button">Unlock</button>
+            <button id="entry-party" type="button">Let everyone in for 4 hours</button>
+          </div>
+          <div class="wide" id="entry-guests-box">
+            <p class="note">Guest list</p>
+            <ul id="entry-guests"></ul>
+          </div>
+          <form id="entry-form" class="wide">
+            <label for="entry-name">Pretend a visitor arrives</label>
+            <input id="entry-name" maxlength="40" placeholder="Their name" autocomplete="off">
+            <button type="submit">Check in</button>
+          </form>
+        </div>
         <div id="music" class="music" role="group" aria-label="Music" hidden>
           <div class="song">
             <p id="music-title" class="name"></p>
@@ -133,7 +152,7 @@
           <p id="said-q" class="note"></p>
           <p id="said-a"></p>
         </div>
-        <p class="note tips">Try “turn on lights 1 and 3”, “make the lights blue”, “set light 2 to 40%”, “is the door open?”, “play some jazz”, “that’s the wrong song”, “play cat videos on YouTube”, “show the lyrics on the TV”, “turn off the TV”, “remind me in 20 minutes to call mom”, “show the weather at 10”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
+        <p class="note tips">Try “turn on lights 1 and 3”, “make the lights blue”, “set light 2 to 40%”, “is the door open?”, “unlock the front door”, “let Alex in tonight”, “let everyone in for 4 hours”, “play some jazz”, “that’s the wrong song”, “play cat videos on YouTube”, “show the lyrics on the TV”, “turn off the TV”, “remind me in 20 minutes to call mom”, “show the weather at 10”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
       </section>
 
       <section id="talk" class="panel talk" role="tabpanel" aria-labelledby="tab-talk" tabindex="-1">

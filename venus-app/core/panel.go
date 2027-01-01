@@ -124,10 +124,11 @@ type panel struct {
 	home      *homeLink
 	digest    [32]byte
 	streams   atomic.Int32
-	unmuted   int         // The volume before muting. Held with chat.turn.
-	pick      songPick    // The last song asked for, in case it was wrong. Held with chat.turn.
-	lastMedia string      // "Music" or "TV", whichever was used last. Held with chat.turn.
-	before    *checkpoint // From before the last spoken request. Held with chat.turn.
+	unmuted   int                         // The volume before muting. Held with chat.turn.
+	undoEntry func(context.Context) error // Takes back the last change to who is let in. Held with chat.turn.
+	pick      songPick                    // The last song asked for, in case it was wrong. Held with chat.turn.
+	lastMedia string                      // "Music" or "TV", whichever was used last. Held with chat.turn.
+	before    *checkpoint                 // From before the last spoken request. Held with chat.turn.
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -389,6 +390,7 @@ type status struct {
 	Timers []timer     `json:"timers"`
 	Plans  []plan      `json:"plans"`
 	Door   *door       `json:"door,omitempty"`
+	Entry  *entry      `json:"entry,omitempty"`
 	Music  *playing    `json:"music,omitempty"`
 	TV     *screen     `json:"tv,omitempty"`
 }
@@ -400,6 +402,10 @@ func (p *panel) status() status {
 	if sensor, ok := p.panelConfig.home.(doorSensor); ok {
 		d := sensor.door()
 		s.Door = &d
+	}
+	if d := p.gate(); d != nil {
+		e := d.entry()
+		s.Entry = &e
 	}
 	if p.player != nil {
 		now := p.player.now()

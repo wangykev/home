@@ -40,6 +40,9 @@ func wholeCommand(text string) bool {
 	if len(w) < 2 {
 		return false // "Stop… the timer."
 	}
+	if is, _ := entryCommand(text); is {
+		return true
+	}
 	for _, r := range wholeLights {
 		if r.MatchString(k) {
 			return true

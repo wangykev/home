@@ -63,6 +63,8 @@ an answer.
   Other colors become the nearest of these. The page can pick any color.
 - Clicking a light or the door is like using the switch or moving the door.
   Venus can say whether the door is open, but a sensor can't open it.
+- “Unlock the front door”, “let Alex in tonight” and “let everyone in for 4 hours” control
+  a pretend [front door](#front-door). Type a name on the page to see who gets in.
 - “Play Yellow by Coldplay”, “pause”, “next song”, “turn it up” and “what song is
   this?” control the music. It stops only when someone asks for that, so other
   questions leave it on, and it gets quieter while you or Venus talk. Without
@@ -398,11 +400,30 @@ to three plain commands for Home Assistant. So "turn on the bedroom light" works
 without Gemini, and "now turn it off" needs it.
 Gemini is also told every light's name and state, so those go to Google.
 
-Core never passes on commands about doors, locks, party mode or guests, even
+Core never passes on commands about doors, locks, party mode or guests to Home Assistant, even
 when Gemini suggests one. It looks at each device after a command, because Home
 Assistant reports success for a light with no power. It never repeats a command
 by itself. The light switches on the Home tab show every light in Home
 Assistant, exposed or not.
+
+### Front door
+
+The front door is the building's, downstairs. For now Venus controls only the virtual
+home's pretend one, with the [visitor site](../door/visitor/README.md)'s rules. `entry.go` holds all of this.
+
+| You say | Venus |
+| --- | --- |
+| “Unlock the front door”, “let them in” | Unlocks it once, for a few seconds |
+| “Let everyone in for 4 hours”, “turn on party mode”, “keep party mode on for 2 more hours” | Lets in everyone who checks in. 4 hours unless you say, 8 at most |
+| “Stop letting everyone in”, “is party mode on?” | Ends it, or says until when it is on |
+| “Let Alex and Sam in tonight”, “add Alex to the guest list” | Lets in whoever checks in with that name. 4 hours unless you say, 24 at most, and “tonight” is until 2 AM. If they are already waiting, it unlocks the door |
+| “Take Alex off the guest list”, “clear the guest list”, “who's on the guest list?” | Does that |
+| “Never mind”, right after | Takes back party mode or a change to the guest list |
+
+- **Anyone Venus can hear can do this.** Nothing checks whose voice it is.
+- Only these fixed words open the door. Gemini and text from the web never can.
+- Party mode and guests can be set for later, such as “at 8 PM let everyone in for 3 hours”.
+  Unlocking only happens right away.
 
 ### TV
 

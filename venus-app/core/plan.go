@@ -772,8 +772,8 @@ func (p *panel) schedule(x *exchange, one plan, when moment) (string, error) {
 	one.At, one.Days, one.After, one.Event = when.at.Round(0), when.days, "", ""
 	if one.Do {
 		w := split(one.Text)
-		if aboutDoors(w) && doorCommand(w) {
-			return "", homeError{doorsOff}
+		if err := p.doorLater(one.Text); err != nil {
+			return "", err
 		}
 		// Voice can't start talking by itself yet, so the board has to do.
 		if p.room == nil && p.board != nil && w.opens(phrases("tell", "read", "give")) > 0 {

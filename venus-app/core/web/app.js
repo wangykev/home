@@ -287,6 +287,7 @@ function apply(next) {
   skew = new Date(next.now) - Date.now();
   renderTimers();
   renderDoor();
+  renderEntry();
   renderMusic();
   renderTV();
   catchUp();
@@ -933,7 +934,7 @@ function showTab(name, remember = true) {
   }
   if (remember) history.replaceState(null, '', '#' + name);
   if (name === 'talk') { fit(); toBottom(); }
-  if (name === 'room') { renderBoard(); pollBoard(); renderLights(); pollLights(); renderDoor(); }
+  if (name === 'room') { renderBoard(); pollBoard(); renderLights(); pollLights(); renderDoor(); renderEntry(); }
   if (name === 'home') { renderBoard(); pollBoard(); renderLights(); pollLights(); pollBar(); }
 }
 TABS.forEach(t => {

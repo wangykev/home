@@ -213,6 +213,16 @@ select { font: inherit; color: inherit; min-height: 40px; padding: 0 8px; border
 .door .leaf::after { content: ""; position: absolute; right: 6px; top: 50%; width: 5px; height: 5px; border-radius: 50%; background: #e4c67a; }
 .door.open .leaf { transform: rotateY(-68deg); }
 .door button { margin-top: 6px; min-height: 36px; padding: 0 10px; font-size: .88rem; background: #ffffff14; border-color: #ffffff40; color: inherit; }
+.entry { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 20px; align-items: center; }
+.entry[hidden] { display: none; }
+.entry .name { font-weight: 600; font-size: 1.1rem; }
+.entry .keys { display: flex; flex-wrap: wrap; gap: 8px; }
+.entry .wide { grid-column: 1 / -1; }
+.entry ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.entry li { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.entry form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.entry form input { min-width: 0; width: 200px; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+@media (max-width: 800px) { .entry { grid-template-columns: minmax(0, 1fr); } .entry form input { flex: 1; font-size: 16px; } }
 .said { margin-top: 16px; font-size: 1.1rem; overflow-wrap: anywhere; }
 .said .error { color: var(--bad); }
 .music { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 20px; align-items: center; }

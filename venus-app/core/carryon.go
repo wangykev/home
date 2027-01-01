@@ -139,6 +139,7 @@ type checkpoint struct {
 	asking       *plan
 	stock        barStock
 	lights       []light
+	lobby        lobby
 	music, tv    int // Volumes.
 	unmuted      int
 	pick         songPick
@@ -162,6 +163,7 @@ func (p *panel) remember(ctx context.Context, question string) *checkpoint {
 	p.bar.mu.Unlock()
 	if p.room != nil { // Only the pretend lights answer without a wait.
 		c.lights, _ = p.home.lights(ctx)
+		c.lobby = p.room.lobbyNow()
 	}
 	if p.player != nil {
 		c.hadPl, c.music = true, p.player.now().Volume
@@ -195,6 +197,9 @@ func (p *panel) takeBack(ctx context.Context, c *checkpoint, lights bool) {
 	}
 	if c.hadTV && c.tv >= 0 && p.tv.now().Volume != c.tv {
 		p.tv.setVolume(ctx, c.tv)
+	}
+	if p.room != nil {
+		p.room.lobbyBack(c.lobby)
 	}
 	if lights && len(c.lights) > 0 {
 		now, _ := p.home.lights(ctx)

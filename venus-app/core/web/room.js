@@ -651,7 +651,53 @@ function showSaid(question, answer, kind = '') {
   $('said-a').className = kind;
 }
 
+/* ---------- front door ---------- */
+
+const untilTime = at => new Date(at).toLocaleString([], { ...(new Date(at).toDateString() === new Date().toDateString() ? {} : { weekday: 'short' }), hour: 'numeric', minute: '2-digit' });
+const ahead = at => at && new Date(at) > Date.now();
+let entryProblem = '', guestsShown = '';
+
+function renderEntry() {
+  const e = status?.entry;
+  $('entry').hidden = !app?.virtual || !e;
+  if ($('entry').hidden) return;
+  const party = ahead(e.party), guests = e.guests.filter(g => ahead(g.until));
+  const text = entryProblem || [
+    ahead(e.open) ? 'Unlocked.' : 'Locked.',
+    e.last && e.last !== 'Unlocked' ? `${e.last}.` : '',
+    e.waiting.length ? `${e.waiting.join(', ')} waiting at the door.` : '',
+    party ? `Everyone is let in until ${untilTime(e.party)}.` : '',
+  ].filter(Boolean).join(' ');
+  if ($('entry-state').textContent !== text) $('entry-state').textContent = text;
+  $('entry-party').textContent = party ? 'Stop letting everyone in' : 'Let everyone in for 4 hours';
+  $('entry-guests-box').hidden = !guests.length;
+  const key = JSON.stringify(guests);
+  if (key === guestsShown) return;
+  guestsShown = key;
+  $('entry-guests').replaceChildren(...guests.map(g => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.type = 'button'; b.textContent = 'Remove';
+    b.setAttribute('aria-label', `Remove ${g.name}`);
+    b.addEventListener('click', () => changeEntry({ do: 'remove', name: g.name }));
+    li.append(`${g.name} until ${untilTime(g.until)}`, b);
+    return li;
+  }));
+}
+
+async function changeEntry(body) {
+  try { status.entry = await call('POST', '/api/entry', body); entryProblem = ''; } catch (err) { entryProblem = err.message; }
+  renderEntry();
+  return !entryProblem;
+}
+
 function startRoom() {
+  $('entry-unlock').addEventListener('click', () => changeEntry({ do: 'unlock' }));
+  $('entry-party').addEventListener('click', () => changeEntry({ do: ahead(status.entry.party) ? 'party off' : 'party' }));
+  $('entry-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    if ($('entry-name').value.trim() && await changeEntry({ do: 'arrive', name: $('entry-name').value })) $('entry-name').value = '';
+  });
+  setInterval(renderEntry, 1000); // It locks itself, and party mode ends.
   $('mic').addEventListener('click', () => { if (mic.on) { stopSpeaking(); closeMic(); } else openMic(); });
   $('skip').addEventListener('click', stopSpeaking);
   addEventListener('keydown', e => { if (e.key === 'Escape' && speaking()) stopSpeaking(); });

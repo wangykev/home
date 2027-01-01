@@ -247,8 +247,15 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		}
 		return p.settle(ctx, x, text, answer)
 	}
+	off := doorsOff
+	if p.gate() != nil {
+		off = entryHint
+	}
 	act := func(sentence string) (string, error) {
 		said, err := p.home.run(ctx, sentence)
+		if errors.Is(err, doorsOff) {
+			err = off
+		}
 		if err == nil {
 			x.Note = "Home Assistant"
 			p.hub.log("good", "Home Assistant answered a request")
@@ -269,12 +276,15 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		}
 	}
 	if !isQuestion(w) && aboutDoors(w) && doorCommand(w) {
-		return "", homeError{doorsOff}
+		return "", homeError{off}
 	}
 	list, _ := p.home.lights(ctx) // Without them Gemini can still answer.
 	style := styleWith(list)
 	if p.room != nil {
 		style += roomStyle
+	}
+	if p.gate() != nil {
+		style = strings.Replace(style, cantDoors, sayDoors, 1)
 	}
 	style += p.musicStyle() + p.tvStyle()
 	answer, err := think(style)
@@ -282,7 +292,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		// Without Gemini, Home Assistant's own reason is the useful one.
 		switch {
 		case aboutDoors(w) && !isQuestion(w):
-			return "", homeError{doorsOff}
+			return "", homeError{off}
 		case first != nil && !errors.Is(first, homeNoMatch) && !isQuestion(w):
 			return "", homeError{first}
 		case errors.Is(err, noGemini):
@@ -293,6 +303,9 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 	// Text from the web must never run a command.
 	if x.live {
 		return answer, nil
+	}
+	if p.gate() != nil && (strings.HasPrefix(strings.TrimSpace(answer), doorMark) || !isQuestion(w) && refusesDoor.MatchString(answer)) {
+		return entryHint.Error(), nil
 	}
 	if !strings.Contains(answer, "DO:") {
 		return p.settle(ctx, x, text, answer)
@@ -442,6 +455,12 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 			x.Answer, x.To = said, "speak"
 			return err
 		}
+	}
+	if said, ok, err := p.enter(ctx, x); ok {
+		if x.Answer = said; x.To == "" {
+			x.To = "speak"
+		}
+		return err
 	}
 	if what, long, ok := forAWhile(x.Question); ok {
 		return p.carryOutForAWhile(ctx, x, what, long)

@@ -51,6 +51,7 @@ type virtualHome struct {
 	*demoHome
 	sensor sync.Mutex
 	front  door
+	lobby  lobby
 }
 
 func newVirtualHome() *virtualHome {
@@ -478,6 +479,7 @@ func (p *panel) mountRoom(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/more", p.guard(p.more))
 	mux.HandleFunc("POST /api/say", p.guard(p.sayAloud))
 	mux.HandleFunc("POST /api/door", p.guard(p.moveDoor))
+	mux.HandleFunc("POST /api/entry", p.guard(p.changeEntry))
 }
 
 // useKeyFiles fills in the key files' usual places, so virtual mode starts with

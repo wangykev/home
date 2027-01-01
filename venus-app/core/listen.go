@@ -430,6 +430,9 @@ func oftenMore(text string) bool {
 	if len(w) < 2 {
 		return false
 	}
+	if _, untimed := entryCommand(text); untimed {
+		return true // "Let everyone in… for 4 hours."
+	}
 	if k := w.keys(); k == "play that song" || k == "play this song" || k == "play the one" {
 		return true
 	}
@@ -456,7 +459,7 @@ var takingBackWords = phrases("no", "sorry", "actually", "wait")
 
 var auxiliaries = set("is", "are", "was", "were", "do", "does", "did", "can", "could", "will", "would", "should", "has")
 
-var halfSaid = set("turn on", "turn off", "switch on", "switch off", "turn on the kitchen", "turn off the kitchen", "turn up", "turn down", "tell me", "show me", "add", "call", "text", "put", "set", "turn", "start", "stop the", "cancel the", "make", "change", "is", "are", "what", "who won", "how do", "how does", "how far", "how long", "how old", "how big", "search the web for", "look up")
+var halfSaid = set("turn on", "turn off", "switch on", "switch off", "turn on the kitchen", "turn off the kitchen", "turn up", "turn down", "tell me", "show me", "add", "call", "text", "put", "set", "turn", "start", "stop the", "cancel the", "make", "change", "is", "are", "what", "who won", "unlock", "open", "let", "let everyone", "let everybody", "buzz", "how do", "how does", "how far", "how long", "how old", "how big", "search the web for", "look up")
 
 /* ---------- Whisper ---------- */
 
