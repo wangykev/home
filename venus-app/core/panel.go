@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +68,7 @@ type panelConfig struct {
 	mouthLocal bool              // It speaks on this computer.
 	mommy      speechSynthesizer // For mommy mode, or nil.
 	lobby      lobby             // Who was let in downstairs, or nil.
+	doors      *homeDoor         // The real apartment door's sensor, or nil.
 	turns      turnScorer        // Hears whether a sentence is finished, or nil.
 	voices     *turnJudge        // Hears voices in noise, or nil.
 	hears      *liveEars         // A speech service that listens along, or nil.
@@ -119,26 +121,28 @@ type attempts struct {
 type panel struct {
 	noticed noticed // For what waits for something to happen.
 	panelConfig
-	hub       *hub
-	chat      *conversation
-	timers    *timers
-	plans     *plans
-	bar       *bar
-	tick      time.Duration // How often a timer on the board is checked.
-	saved     stateFile
-	voice     *voiceFile
-	board     *board
-	home      *homeLink
-	digest    [32]byte
-	streams   atomic.Int32
-	unmuted   int                         // The volume before muting. Held with chat.turn.
-	pick      songPick                    // The last song asked for, in case it was wrong. Held with chat.turn.
-	mommyMode atomic.Bool                 // Every answer is in that voice.
-	mommyEnds atomic.Int64                // When that stops, in Unix ms, or 0 for never.
-	aloud     atomic.Bool                 // The answer on its way to the Pi's speaker is in that voice.
-	lastMedia string                      // "Music" or "TV", whichever was used last. Held with chat.turn.
-	before    *checkpoint                 // From before the last spoken request. Held with chat.turn.
-	undoEntry func(context.Context) error // Takes back the last change to who is let in. Held with chat.turn.
+	hub        *hub
+	chat       *conversation
+	timers     *timers
+	plans      *plans
+	bar        *bar
+	tick       time.Duration // How often a timer on the board is checked.
+	saved      stateFile
+	voice      *voiceFile
+	board      *board
+	home       *homeLink
+	digest     [32]byte
+	streams    atomic.Int32
+	unmuted    int                         // The volume before muting. Held with chat.turn.
+	pick       songPick                    // The last song asked for, in case it was wrong. Held with chat.turn.
+	mommyMode  atomic.Bool                 // Every answer is in that voice.
+	mommyEnds  atomic.Int64                // When that stops, in Unix ms, or 0 for never.
+	notices    chan notice                 // What the Pi's speaker should say by itself.
+	canSpeakUp atomic.Bool                 // It is there.
+	aloud      atomic.Bool                 // The answer on its way to the Pi's speaker is in that voice.
+	lastMedia  string                      // "Music" or "TV", whichever was used last. Held with chat.turn.
+	before     *checkpoint                 // From before the last spoken request. Held with chat.turn.
+	undoEntry  func(context.Context) error // Takes back the last change to who is let in. Held with chat.turn.
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -146,7 +150,7 @@ type panel struct {
 }
 
 func newPanel(c panelConfig) *panel {
-	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, plans: &plans{}, bar: newBar(c.dataDir), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
+	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, plans: &plans{}, bar: newBar(c.dataDir), notices: make(chan notice, 8), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
 	if c.lobby == nil && c.room != nil {
 		p.lobby = c.room
 	}
@@ -155,6 +159,7 @@ func newPanel(c panelConfig) *panel {
 		p.happen(func(x plan) bool { return x.After == "timer "+strconv.Itoa(id) })
 	}
 	p.timers.changed = p.save
+	p.plans.said = p.speakUp
 	p.digest = sha256.Sum256([]byte(c.password))
 	if c.voiceDir != "" {
 		p.voice = &voiceFile{dir: c.voiceDir}
@@ -249,6 +254,19 @@ func panelFromEnv() *panel {
 			c.tv, c.videos = tv, youtubeFinder(youtubeSearchURL, keyFromEnv("VENUS_YOUTUBE_KEY_FILE"))
 			go tv.watch()
 		}
+		if name := os.Getenv("VENUS_DOOR"); doorEntity.MatchString(name) {
+			c.doors = &homeDoor{home: h, id: name}
+			go c.doors.watch()
+		} else if name != "" {
+			log.Print("The door sensor is off. VENUS_DOOR needs a name such as binary_sensor.apartment_door.")
+		}
+	}
+	music := spotifyFromEnv(os.Getenv("VENUS_SPOTIFY_DIR"), filepath.Join(c.dataDir, "soloist"))
+	if c.dataDir == "" {
+		music = nil // It needs somewhere to stay signed in.
+	}
+	if music != nil {
+		c.player = music
 	}
 	password, ok := readSecret("VENUS_WEB_PASSWORD_FILE")
 	if ok && password != "" && len(password) < minPassword {
@@ -267,8 +285,13 @@ func panelFromEnv() *panel {
 		go p.home.watch()
 	}
 	go p.keepTime()
+	if music != nil {
+		go music.run()
+	}
 	return p
 }
+
+var doorEntity = regexp.MustCompile(`^binary_sensor\.[a-z0-9_]{1,200}$`)
 
 func localRequest(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -416,8 +439,7 @@ func (p *panel) status() status {
 	voice, events := p.hub.snapshot()
 	_, _, talk := p.chat.memory()
 	s := status{Voice: voice, Events: events, Host: readHost(), Home: p.home.state(), Now: time.Now(), Talk: talk, Timers: p.timers.snapshot(), Plans: p.plans.snapshot()}
-	if sensor, ok := p.panelConfig.home.(doorSensor); ok {
-		d := sensor.door()
+	if d, ok := p.doorNow(); ok {
 		s.Door = &d
 	}
 	if d := p.gate(); d != nil {
@@ -646,8 +668,8 @@ func (p *panel) answer(ctx context.Context, x *exchange, how string) error {
 
 // askAloud answers what Voice heard, in the same conversation as the page.
 // What went wrong is an answer too, because nobody is looking at a screen.
-func (p *panel) askAloud(ctx context.Context, text string, _ bool) (answer string, quiet bool, err error) {
-	text = strings.TrimSpace(text)
+func (p *panel) askAloud(ctx context.Context, q spokenAsk) (answer string, quiet bool, err error) {
+	text := strings.TrimSpace(q.text)
 	if text == "" || len(text) > maxQuestion {
 		return "", false, invalidVoice
 	}
@@ -655,8 +677,23 @@ func (p *panel) askAloud(ctx context.Context, text string, _ bool) (answer strin
 		return printable(explain(err)), false, ctx.Err()
 	}
 	defer p.leave()
+	p.carryFrom(ctx, q.first, q.raw)
+	p.before = p.remember(ctx, q.raw)
 	x := exchange{Question: text}
+	if q.wait != nil {
+		said := false
+		x.wait = func(line string) {
+			if !said { // Once is enough, also for two searches.
+				said = true
+				p.aloud.Store(x.Voice == mommy)
+				q.wait(line)
+			}
+		}
+	}
 	err = p.answer(ctx, &x, "spoken")
+	if q.also && justDone(text) {
+		x.Answer = andAlso(x.Answer)
+	}
 	p.aloud.Store(x.Voice == mommy)
 	if err != nil {
 		return printable(explain(err)), false, ctx.Err()
@@ -707,9 +744,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 		return
 	}
 	defer p.leave()
-	if c := p.before; c != nil && body.First != "" && c.question == body.First {
-		p.takeBack(r.Context(), c, split(strings.TrimPrefix(text, unended(body.First))).opens(takesBack) > 0)
-	}
+	p.carryFrom(r.Context(), body.First, text)
 	if p.before = nil; body.Spoken {
 		p.before = p.remember(r.Context(), text)
 	}

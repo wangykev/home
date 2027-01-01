@@ -145,6 +145,9 @@ func (p *panel) doorNow() (door, bool) {
 	if s, ok := p.panelConfig.home.(doorSensor); ok {
 		return s.door(), true
 	}
+	if p.doors != nil && p.doors.ready() {
+		return p.doors.door(), true
+	}
 	return door{}, false
 }
 
@@ -308,7 +311,7 @@ func (p *panel) notice() {
 	is := map[string]bool{}
 	if n.known {
 		// The door can move twice in a second.
-		moved := d.Open != n.door.Open || !d.Since.Equal(n.door.Since)
+		moved := !n.door.Since.IsZero() && (d.Open != n.door.Open || !d.Since.Equal(n.door.Since))
 		is["door open"] = moved && (d.Open || d.Open == n.door.Open)
 		is["door closed"] = moved && (!d.Open || d.Open == n.door.Open)
 		is["tv on"], is["tv off"] = tv && !n.tv, !tv && n.tv

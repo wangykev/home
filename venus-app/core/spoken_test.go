@@ -146,13 +146,13 @@ func TestSpokenQuestionStopsWithVoice(t *testing.T) {
 	}})
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
-	if _, _, err := p.askAloud(ctx, "Why?", false); !errors.Is(err, context.Canceled) {
+	if _, _, err := p.askAloud(ctx, spokenAsk{text: "Why?"}); !errors.Is(err, context.Canceled) {
 		t.Error(err)
 	}
 	if n, _, _ := p.chat.memory(); n != 0 || len(p.chat.turn) != 0 {
 		t.Error("kept an abandoned question or its turn")
 	}
-	if _, _, err := p.askAloud(context.Background(), " ", false); !errors.Is(err, invalidVoice) {
+	if _, _, err := p.askAloud(context.Background(), spokenAsk{text: " "}); !errors.Is(err, invalidVoice) {
 		t.Error("accepted silence")
 	}
 }

@@ -210,6 +210,13 @@ func (p *panel) remember(ctx context.Context, question string) *checkpoint {
 	return c
 }
 
+// carryFrom takes the first part back when text is all of it.
+func (p *panel) carryFrom(ctx context.Context, first, text string) {
+	if c := p.before; c != nil && first != "" && c.question == first {
+		p.takeBack(ctx, c, split(strings.TrimPrefix(text, unended(first))).opens(takesBack) > 0)
+	}
+}
+
 // takeBack undoes what would count twice. What the whole request does again
 // anyway, such as switching a light or starting a song, stays, so nothing flickers.
 func (p *panel) takeBack(ctx context.Context, c *checkpoint, lights bool) {

@@ -50,7 +50,7 @@ if [[ $trial == gemini ]]; then
     tmp=$(mktemp -d)
     trap 'unlink "$tmp/venus-core" 2>/dev/null || true; rmdir "$tmp"' EXIT
     (cd core && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -o "$tmp/venus-core" .)
-    files+=(voice/chat.sh voice/get-voice.sh)
+    files+=(voice/chat.sh voice/get-voice.sh voice/get-spotify.sh)
 fi
 sha=$(sed -n 's/^sha=//p' voice/get-whisper.sh)
 [[ $sha =~ ^[0-9a-f]{64}$ ]] || exit 1

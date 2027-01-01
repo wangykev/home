@@ -463,6 +463,9 @@ func (s *spotifyPlayer) soloist(program, key, data string) func() (string, error
 			return "", homeSays{"Spotify's player didn't accept the key in soloist.key."}
 		}
 		cmd := exec.Command(program, "--device-name", soloistName, "--data-dir", data, "--ws", "127.0.0.1:0")
+		if out := os.Getenv("VENUS_SPOTIFY_OUTPUT"); out != "" {
+			cmd.Args = append(cmd.Args, "--audio-device", out)
+		}
 		cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 		if err := cmd.Start(); err != nil {
 			return "", err

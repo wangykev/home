@@ -5,16 +5,34 @@ the virtual home's rules. Silero runs here, in its own process, so that Core can
 voice from noise. Anything that goes wrong leaves the request to Whisper.
 """
 
+from collections import deque
+from math import sqrt
 from queue import Empty, Queue
 import select
 import subprocess
 from threading import Thread
+from time import monotonic
 
 import pause
 
 FRAME = 1024      # Bytes. 32 ms, as Core and Silero want it.
 UNKNOWN = 255     # In place of how likely a voice is, from 0 to 100.
 SILENT_MS = 6000  # Quiet after which Core should have answered.
+
+# After a request, Core hears a few more seconds, in case they add something. It is over
+# soon, however long the answer takes, because later talk is more often a conversation.
+MORE = 3.0        # Seconds after their last word.
+UNFINISHED = 6.0  # The same when it sounded far from finished.
+JUDGING = 5.0     # For Core to decide about what it heard.
+LONGEST = 8.0     # For what they add.
+# While Venus talks, only what is about as loud as the request was gets through, along with
+# the moment before. The ReSpeaker takes out most of her voice, but not all of it.
+NEAR = .3
+TRAILING = .18    # Once they are talking, the softer end of the sentence counts too.
+FAINTEST = .008
+AHEAD = 12        # Frames.
+ONSET = .5        # An answer waits this long for a sound that Core doesn't take for them.
+STOPPED = .6      # And this long after their last sound.
 
 
 class Silero:
@@ -63,6 +81,11 @@ class Silero:
         self.child.wait()
 
 
+def loudness(frame):
+    samples = memoryview(frame).cast("h")
+    return sqrt(sum(s * s for s in samples) / len(samples)) / 32768
+
+
 class Live:
     """One request at a time. Nothing here makes the caller wait."""
 
@@ -73,6 +96,8 @@ class Live:
         self.ear = ear
         self.turn = self.channel = self.verdict = None
         self.count = 0
+        self.adding = False  # The request is over, and this is for what they add.
+        self.peak = 0.0
         self.held = bytearray()
         self.queue = Queue()
         self.worker = Thread(target=self._send, name="venus-live", daemon=True)
@@ -93,19 +118,28 @@ class Live:
         self.turn, self.channel, self.verdict = turn, channel, None
         self.count += 1
         self.held.clear()
-        channel.listened = channel.judge = None
+        channel.listened = channel.judge = channel.more = channel.going = None
+        self.adding, self.peak = False, 0.0
         channel.send(turn, "listen")
         self.feed(pcm)
         return True
 
     def feed(self, pcm):
         self.held += pcm
-        while len(self.held) >= FRAME:
-            self.queue.put((self.channel, self.turn, self.count, bytes(self.held[:FRAME])))
-            del self.held[:FRAME]
+        for frame in self._frames():
+            self.peak = max(self.peak, loudness(frame))
+            self._put(frame)
 
-    def step(self, pcm, quiet_ms):
-        """Core's message about the request once it is over, or False if Whisper should take it."""
+    def _frames(self):
+        while len(self.held) >= FRAME:
+            frame = bytes(self.held[:FRAME])
+            del self.held[:FRAME]
+            yield frame
+
+    def _put(self, frame):
+        self.queue.put((self.channel, self.turn, self.count, frame))
+
+    def _judge(self, pcm):
         c = self.channel
         if c.judge == self.turn:
             c.judge = None
@@ -115,18 +149,88 @@ class Live:
         if self.verdict and self.verdict.done():
             verdict, self.verdict = self.verdict, None
             c.send(self.turn, "sound", score=-1 if verdict.exception() else verdict.result())
+
+    def step(self, pcm, quiet_ms):
+        """Core's message about the request once it is over, or False if Whisper should take it."""
+        c = self.channel
+        self._judge(pcm)
         reply = c.listened
         if reply and reply.get("session_id") == self.turn:
-            c.listened = self.turn = None
-            if isinstance(reply.get("text"), str) and not reply.get("reason"):
-                return reply
-            return False
+            c.listened = None
+            if not isinstance(reply.get("text"), str) or reply.get("reason"):
+                self.turn = None
+                return False
+            if reply["text"]:
+                self._go_on(pcm, reply)
+            else:
+                self.turn = None
+            return reply
         if c.failed or quiet_ms >= SILENT_MS:
             self.stop()
             return False
         return None
 
+    def _go_on(self, pcm, reply):
+        sound, ago = reply.get("sound"), reply.get("ago")
+        unfinished = isinstance(sound, (int, float)) and 0 <= sound < .1
+        self.until = monotonic() + (UNFINISHED if unfinished else MORE) - (ago / 1000 if type(ago) is int and 0 <= ago <= 20000 else 0)
+        self.adding = True
+        self.pcm = bytearray(pcm[-8 * 32000:])
+        self.delayed = deque()
+        self.recent = deque(maxlen=6)
+        self.passing = self.going = self.since = self.judged = self.onset = self.near = 0
+
+    def more(self, frame, audible):
+        """Core's verdict about what they added, once there is one. Never makes the caller wait."""
+        c, now = self.channel, monotonic()
+        reply, going = c.more, c.going
+        if reply and reply.get("session_id") == self.turn:
+            c.more = self.turn = None
+            self.adding = False
+            return reply
+        if going and going.get("session_id") == self.turn:
+            c.going = None
+            if going.get("on") is True and not self.going:
+                self.since = now
+            self.going = going.get("on") is True
+        if self.going:
+            self.judged = now + JUDGING
+            if now - self.since > LONGEST:
+                self.going = False
+        if c.failed or not (now < self.until or self.going or now < self.judged):
+            self.stop()
+            return None
+        self.held += frame
+        for one in self._frames():
+            level = loudness(one)
+            before = sum(self.recent) >= 3
+            self.recent.append(level > max(FAINTEST, self.peak * (TRAILING if now < self.passing else NEAR)))
+            near = sum(self.recent) >= 3
+            if near:
+                self.near = now
+                if not before:
+                    self.onset = now
+            if near and (now < self.until or self.going):
+                self.passing = now + .7
+            self.delayed.append((one, audible))
+            while len(self.delayed) > (AHEAD if audible else 0):
+                one, over = self.delayed.popleft()
+                if over and now >= self.passing or not (now < self.until or self.going):
+                    one = bytes(FRAME)
+                self.pcm += one
+                self._put(one)
+        del self.pcm[:-8 * 32000]
+        self._judge(self.pcm)
+        return None
+
+    def talking(self):
+        """Whether an answer should wait for them, though not for long, in case it is somebody else."""
+        now = monotonic()
+        return self.adding and now < self.until + 1.5 and now - self.near < STOPPED and (
+            self.going or now < self.until and now - self.onset < ONSET)
+
     def stop(self):
+        self.adding = False
         if self.turn is None:
             return
         turn, self.turn = self.turn, None

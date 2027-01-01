@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -28,6 +29,8 @@ type chatEvent struct {
 
 	Times map[string]float64 `json:"times,omitempty"` // With "played", what Voice timed.
 	Score float64            `json:"score,omitempty"` // With "sound", what Smart Turn says, or -1.
+	First string             `json:"first,omitempty"` // With "ask", what they had asked before they carried on.
+	Also  bool               `json:"also,omitempty"`  // With "ask", it was added to what Venus is saying.
 }
 
 const ringCheck = 300 * time.Millisecond
@@ -37,12 +40,9 @@ const maxShown = 3000                // Bytes of an answer Voice prints, under t
 const maxSpeech = 4 * 60 * 16000 * 2 // Four minutes, longer than any allowed answer.
 
 // speak sends one answer's audio, then tts_end, even after a failure.
-func speak(ctx context.Context, c *websocket.Conn, voice speechSynthesizer, id, text string) error {
+func speak(ctx context.Context, c *wire, voice speechSynthesizer, id, text string) error {
 	end := map[string]string{"type": "tts_end", "session_id": id}
-	send := func(kind int, data []byte) error {
-		c.SetWriteDeadline(time.Now().Add(3 * time.Second))
-		return c.WriteMessage(kind, data)
-	}
+	send := func(kind int, data []byte) error { return c.send(kind, data, 3*time.Second) }
 	clock := timelineOf(ctx)
 	audio, err := voice.Synthesize(ctx, text)
 	if err == nil {
@@ -83,7 +83,7 @@ func speak(ctx context.Context, c *websocket.Conn, voice speechSynthesizer, id, 
 // listener answers what Voice heard.
 type listener struct {
 	// ask returns the answer. quiet means it isn't spoken.
-	ask   func(ctx context.Context, text string, follow bool) (answer string, quiet bool, err error)
+	ask   func(ctx context.Context, q spokenAsk) (answer string, quiet bool, err error)
 	reset func()                            // Voice went back to waiting for a wake.
 	watch func(state string, finished bool) // Hears each state change, for the web panel.
 
@@ -94,6 +94,10 @@ type listener struct {
 	early  func()                                                    // Connects to Gemini. May be nil.
 	listen func(context.Context) *listening                          // Hears a request as it is spoken. nil leaves it to Whisper.
 	mend   func(ctx context.Context, text string, crowd bool) string // Puts corrections right. May be nil.
+
+	carry   carrier       // Judges what they add to a request. nil ignores it.
+	notices <-chan notice // What to say when nobody asked. May be nil.
+	speaks  func(bool)    // Hears whether notices can be said. May be nil.
 }
 
 // chatHandler is the foreground trial, with its own short history and no tools.
@@ -106,8 +110,8 @@ func chatHandler(token string, respond responder, voice speechSynthesizer) http.
 		}
 		d := dialogue{respond: respond}
 		serveText(c, first, voice, listener{
-			ask: func(ctx context.Context, text string, follow bool) (string, bool, error) {
-				answer, err := d.ask(ctx, text, follow)
+			ask: func(ctx context.Context, q spokenAsk) (string, bool, error) {
+				answer, err := d.ask(ctx, q.text, q.follow)
 				if err != nil {
 					d.history = nil
 				}
@@ -121,7 +125,8 @@ func chatHandler(token string, respond responder, voice speechSynthesizer) http.
 
 // serveText talks to a Voice that transcribes locally, starting with its hello.
 // voice is nil when Core has no speech provider. Voice must also ask for speech.
-func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l listener) {
+func serveText(conn *websocket.Conn, first []byte, voice speechSynthesizer, l listener) {
+	c := &wire{Conn: conn}
 	var hello struct {
 		Type         string
 		Version      int
@@ -153,6 +158,7 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 	if rings = rings && l.ringing != nil; rings {
 		capabilities = append(capabilities, "ring")
 	}
+	adds := listens // It also knows lines before an answer, and notices.
 	if listens = listens && l.listen != nil; listens {
 		capabilities = append(capabilities, "listen")
 	}
@@ -169,9 +175,15 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 		}
 		return pong(data)
 	})
-	c.SetWriteDeadline(time.Now().Add(time.Second))
-	if c.WriteJSON(map[string]any{"type": "ready", "version": 1, "capabilities": capabilities}) != nil {
+	if c.tell(map[string]any{"type": "ready", "version": 1, "capabilities": capabilities}) != nil {
 		return
+	}
+	notices := l.notices
+	if !adds || voice == nil {
+		notices = nil
+	} else if l.speaks != nil {
+		l.speaks(true)
+		defer l.speaks(false)
 	}
 	l.watch(voiceIdle, false)
 	defer l.watch(voiceOffline, false)
@@ -180,11 +192,22 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	events := make(chan chatEvent, 1)
-	listened := make(chan map[string]any, 4)
+	now := &saying{}
+	var capturing atomic.Bool // Somebody is saying a request.
 	live := &liveVoice{open: l.listen, tell: func(m map[string]any) {
-		select {
-		case listened <- m:
-		case <-ctx.Done():
+		if m["type"] == "listened" && capturing.Swap(false) && m["text"] == "" {
+			l.watch(voiceIdle, false)
+		}
+		if m["type"] == "listened" && m["text"] != "" {
+			prepare(voice)
+			if m["crowd"] == true {
+				now.mu.Lock()
+				now.crowded, _ = m["session_id"].(string)
+				now.mu.Unlock()
+			}
+		}
+		if c.tell(m) != nil {
+			cancel()
 		}
 	}, soon: func() {
 		prepare(voice)
@@ -192,6 +215,11 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 			l.early()
 		}
 	}}
+	if l.carry != nil {
+		live.more = func(id, first, second, whole string) map[string]any {
+			return now.judge(ctx, l.carry, id, first, second, whole)
+		}
+	}
 	go func() {
 		defer cancel()
 		for {
@@ -213,9 +241,14 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 					live.sounded(m.ID, m.Score)
 				case m.Type == "listen_end":
 					live.end()
+					if capturing.Swap(false) {
+						l.watch(voiceIdle, false)
+					}
 				case !turnPattern.MatchString(m.ID):
 					return
 				default:
+					capturing.Store(true)
+					l.watch(voiceCapturing, false)
 					live.begin(ctx, m.ID)
 				}
 				if refresh() != nil {
@@ -240,12 +273,11 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 			return nil
 		}
 		told = !told
-		c.SetWriteDeadline(time.Now().Add(time.Second))
-		return c.WriteJSON(map[string]any{"type": "ringing", "on": told})
+		return c.tell(map[string]any{"type": "ringing", "on": told})
 	}
 	check := time.NewTicker(ringCheck)
 	defer check.Stop()
-	last, crowded := "", ""
+	last := ""
 	var clock *timeline // Of the last question, until Voice says it has played.
 	settle := func(voice map[string]float64) {
 		l.times.write(clock, voice)
@@ -266,15 +298,21 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 					return
 				}
 				continue
-			case m := <-listened:
-				if m["type"] == "listened" && m["text"] != "" {
-					prepare(voice)
-					if m["crowd"] == true {
-						crowded, _ = m["session_id"].(string)
-					}
+			case n := <-notices:
+				// The ringing comes first, so Voice chimes before it speaks.
+				if tellRinging() != nil {
+					return
 				}
-				c.SetWriteDeadline(time.Now().Add(time.Second))
-				if c.WriteJSON(m) != nil {
+				if time.Since(n.at) > noticeLife {
+					continue
+				}
+				if n.use != nil {
+					n.use()
+				}
+				var raw [16]byte
+				rand.Read(raw[:])
+				id := hex.EncodeToString(raw[:])
+				if c.tell(map[string]any{"type": "notice", "session_id": id, "answer": short(n.text, maxShown)}) != nil || speak(ctx, c, voice, id, n.text) != nil {
 					return
 				}
 				continue
@@ -295,13 +333,13 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 			if l.words != nil {
 				reply["wait"], reply["ends"] = l.words(m.Text)
 			}
-			c.SetWriteDeadline(time.Now().Add(time.Second))
-			if c.WriteJSON(reply) != nil {
+			if c.tell(reply) != nil {
 				return
 			}
 			continue
 		}
 		if m.Type == "played" {
+			now.played(m.ID)
 			if m.ID == last { // Otherwise it's about an earlier answer.
 				settle(m.Times)
 				l.watch(voiceFollowUp, false)
@@ -315,17 +353,42 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 		last = m.ID
 		settle(nil)
 		clock = newTimeline()
-		asked := timed(ctx, clock)
+		asked, stopAsking := context.WithCancel(timed(ctx, clock))
+		now.ask(m.ID, stopAsking)
 		reply := make(map[string]any)
 		reply["session_id"] = m.ID
 		l.watch(voiceThinking, false)
 		prepare(voice)
+		q := spokenAsk{text: m.Text, raw: m.Text, follow: m.Reason == "follow_up", first: m.First, also: m.Also}
 		if l.mend != nil {
-			m.Text = l.mend(asked, m.Text, m.ID == crowded)
+			now.mu.Lock()
+			crowd := m.ID == now.crowded
+			now.mu.Unlock()
+			q.text = l.mend(asked, m.Text, crowd)
 		}
-		answer, quiet, err := l.ask(asked, m.Text, m.Reason == "follow_up")
+		var line chan error // Says that the answer takes a moment.
+		if adds && voice != nil {
+			q.wait = func(text string) {
+				if line != nil || c.tell(map[string]any{"type": "wait", "session_id": m.ID, "answer": text}) != nil {
+					return
+				}
+				line = make(chan error, 1)
+				now.says(text)
+				go func() {
+					quick, done := context.WithTimeout(ctx, 5*time.Second)
+					defer done()
+					line <- speak(quick, c, voice, m.ID, text)
+				}()
+			}
+		}
+		answer, quiet, err := l.ask(asked, q)
+		if asked.Err() != nil && ctx.Err() == nil {
+			err = context.Canceled // They carried on, so this answer isn't wanted.
+		}
+		now.answered()
 		clock.mark("answer ready")
-		if ctx.Err() != nil {
+		if line != nil && <-line != nil || ctx.Err() != nil {
+			stopAsking()
 			return
 		}
 		state := voiceFollowUp
@@ -344,14 +407,16 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 		if tellRinging() != nil { // First, so "stop" doesn't get one more chime.
 			return
 		}
-		c.SetWriteDeadline(time.Now().Add(time.Second))
-		if c.WriteJSON(reply) != nil {
+		if c.tell(reply) != nil {
+			stopAsking()
 			return
 		}
 		l.watch(state, err == nil)
 		if reply["speech"] == nil {
+			stopAsking()
 			continue
 		}
+		now.says(answer)
 		// The text is already with Voice, so a speech problem never loses an answer.
 		clock.mark("answer sent")
 		speech, stop := context.WithCancel(asked)
@@ -365,6 +430,7 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 			err = <-sent
 		}
 		stop()
+		stopAsking()
 		if err != nil {
 			return
 		}

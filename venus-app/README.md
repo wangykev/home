@@ -122,7 +122,7 @@ Venus doesn't listen while it talks. Press Esc to skip an answer.
   and confirmed afterwards. “Set a timer for 5 minutes… and 30 seconds” becomes one timer.
   After that it doesn't listen until it has finished talking. What is heard over its voice has
   to be about as loud as your request, not its own words, and either a clear command or sound
-  added, like “and…”. If in doubt, it is ignored.
+  added, like “and…”. If in doubt, it is ignored. The Pi does the same after “Hey Venus”.
 - When an answer needs the web or the news, it says so first, such as “Let me look that up”,
   because that takes a few seconds.
 - One sentence can hold several requests, such as “volume down, and remind me to call the
@@ -275,8 +275,8 @@ Core has a data folder. A timer that ends meanwhile rings when Core is back. `gu
 
 - “Remind me at 9:30 to call mom”, “in 20 minutes remind me to check the rice”, “set an
   alarm for 7 AM”, “remind me every weekday at 8 to stretch”. When one comes up, the
-  page chimes and says it, and the board shows it. On the Pi, Voice chimes and the
-  board shows it, because Voice can't start talking by itself yet.
+  page chimes and says it, and the board shows it. On the Pi, Voice
+  chimes and says it as soon as nobody is talking to Venus, unless more than a minute has passed.
 - “Show the weather at 10”, “turn off the lights at 11 PM” or “at 8 tell me the news”
   do that later, by the same rules as if you asked then. A time can only come first
   or last in these. “Tell me the weather at 10” is still a question.
@@ -290,6 +290,24 @@ Core has a data folder. A timer that ends meanwhile rings when Core is back. `gu
   Core starts. A request more than 10 minutes late isn't carried out, and Venus says so.
 - Reminders are part of what Gemini gets with each question, so it can answer
   “how long until I have to leave?”.
+
+### Apartment door
+
+Set `VENUS_DOOR` to the door sensor's name in Home Assistant, such as `binary_sensor.apartment_door`,
+next to `VENUS_HOME_URL`. Then “is the door open?” and “when the door opens, turn off the lights” work
+at home too. Core asks Home Assistant once a second, and can only read the sensor. While it can't be
+reached, the door counts as unchanged. This hasn't been tried with the real sensor.
+
+### Music on the Pi
+
+Run `bash voice/get-spotify.sh`, set `VENUS_SPOTIFY_DIR` to its `build/spotify` folder, and name the
+three key files in `VENUS_SOLOIST_KEY_FILE`, `VENUS_SPOTIFY_ID_FILE` and `VENUS_SPOTIFY_SECRET_FILE`.
+It also needs `VENUS_DATA_DIR`. Without these, music is off.
+
+Voice and the music have to share the ReSpeaker, which also lets it take both out of what it hears.
+[The test guide](docs/hardware-tests.md#5-music-and-mommy-mode) has the ALSA setting for that, which
+`VENUS_SPOTIFY_OUTPUT` and Voice's `--speaker` both name. This hasn't been tried. The installed
+Core can't play music yet, because systemd keeps it away from sound devices.
 
 ### Home bar
 
@@ -911,12 +929,11 @@ A second voice, for fun. It changes how Venus sounds, not what it can do.
 
 In the virtual home, **Let in downstairs** by the door pretends to be the lobby. To use the real
 one, set `VENUS_DOOR_URL` to the ESP32's address, such as `http://10.0.0.50`. Core only reads its log
-page, and only while something waits for a resident. This hasn't been tried with the real ESP32. It also needs a sensor on
-the apartment door, which only the virtual home has. Plans are said aloud by the web page, not yet
-by the Pi's speaker.
+page, and only while something waits for a resident. This hasn't been tried with the real ESP32. It also needs a
+[sensor on the apartment door](#apartment-door). The web page and the Pi's speaker both say the greeting.
 
 It needs a free [Fish Audio](https://fish.audio) key in `~/.venus/fish.key` for the virtual home, or
-in the file `VENUS_FISH_KEY_FILE` names. The text of these answers goes to Fish. Eve says an answer if
+in the file `VENUS_FISH_KEY_FILE` names on the Pi. The text of these answers goes to Fish. Eve says an answer if
 Fish fails or isn't heard within 0.9 seconds. Without Eve, the usual voice does, if Fish fails.
 
 Venus uses Fish's older free model, `s2.1-pro-free`, which starts in about 0.3 seconds. The newer
@@ -928,8 +945,8 @@ say where its "fair use" ends. The voice was uploaded by a user, so it could be 
 
 `chat.sh` can only talk. With `--venus`, Voice sends what it heard to a running
 Core instead, which treats it like a typed question. The board, lights, timers,
-recipes, live answers and the shared conversation all work, and the page shows
-the question. This has not been tried on the Pi yet.
+recipes, live answers, [reminders](#reminders-and-plans) and the shared conversation all work, and
+the page shows the question. This has not been tried on the Pi yet.
 
 In the same Pi folder, start Core in one terminal with the
 [panel's variables](#web-panel) you want. Save the Gemini key in
@@ -1031,7 +1048,9 @@ gets up to 3. Without Smart Turn, or if it's slow, 0.7 seconds always ends it.
 
 With a Gemini key, Voice sends the sound of each request to Core while you speak, and
 Core passes it to Gemini's live transcription, as in the virtual home. It starts after
-"Hey Venus" or when somebody talks in the follow-up window, and ends with the request.
+"Hey Venus" or when somebody talks in the follow-up window. It goes on for 3 seconds after
+the last word, or 6 if the request sounded far from finished, in case you
+[add something](#virtual-home), and a little longer while somebody does.
 **Google's free tier may use that sound to improve its products.** To keep it on the Pi,
 set `VENUS_EARS=whisper` for Core. Whisper also takes over when Gemini can't listen. It
 reads each pause early, and starts over if you go on.
@@ -1089,7 +1108,7 @@ the terminal. There are no spoken replies, Core calls or device commands.
 
 Compares today's silence timer with a faster detector, and Google live
 transcription with Whisper, using your voice and the ReSpeaker. Follow the
-[hardware tests](docs/hardware-tests.md#5-pauses-and-transcription). Live Voice doesn't use either yet.
+[hardware tests](docs/hardware-tests.md#6-pauses-and-transcription). Live Voice doesn't use either yet.
 
 ## M6.1f · Pi speech detection and Whisper
 

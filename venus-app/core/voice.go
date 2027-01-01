@@ -181,11 +181,17 @@ func coreVoice(token string, p *panel, recognize transcriber, speech speechSynth
 		}
 		var hello struct{ Capabilities []string }
 		if kind == websocket.TextMessage && json.Unmarshal(first, &hello) == nil && slices.Contains(hello.Capabilities, "text") {
-			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.hub.setVoice, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }, words: p.pauseWords, times: times, early: p.early, listen: p.forVoice(), mend: p.mend})
+			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.watchVoice, carry: p.carryOn, notices: p.notices, speaks: p.canSpeakUp.Store, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }, words: p.pauseWords, times: times, early: p.early, listen: p.forVoice(), mend: p.mend})
 			return
 		}
 		servePCM(c, &received{kind, first}, recognize, p.hub.setVoice)
 	})
+}
+
+// watchVoice follows Voice for the page, and keeps the music out of its way.
+func (p *panel) watchVoice(state string, finished bool) {
+	p.hub.setVoice(state, finished)
+	p.ducks(state == voiceCapturing || state == voiceThinking || state == voiceSpeaking)
 }
 
 type received struct {

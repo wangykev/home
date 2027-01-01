@@ -3,7 +3,7 @@
 Everything that still needs the real Pi, ReSpeaker, speaker, split-flap board and
 lights. The automated tests pass, but none of this has been tried on the hardware.
 
-Do tests 1–5 **before** the pull request is merged and test 6 after. Fill in
+Do tests 1–6 **before** the pull request is merged and test 7 after. Fill in
 [Results](#results) as you go. If one fails, note it and carry on with the next,
 unless it says to stop.
 
@@ -13,8 +13,9 @@ unless it says to stop.
 | 2. Board and lights | Does Core control the real ones? | Pi, Home Assistant, board, a light |
 | 3. Hey Venus | Does a spoken request get a spoken answer? | Test 2, ReSpeaker, speaker |
 | 4. Always listening | Does it keep working for hours and after a reboot? | Test 3 |
-| 5. Pauses | Does the new detector stop cutting people off? | Pi, ReSpeaker |
-| 6. Release | Does the installed Venus update and keep its data? | Merged pull request |
+| 5. Music and mommy mode | Does music share the speaker with Venus? | Test 3, Spotify Premium |
+| 6. Pauses | Does the new detector stop cutting people off? | Pi, ReSpeaker |
+| 7. Release | Does the installed Venus update and keep its data? | Merged pull request |
 
 ## Before you start
 
@@ -46,10 +47,14 @@ Save each key alone in a file on the Pi, then run `chmod 600 ~/.venus/*`.
 | `~/.venus/elevenlabs.key` | ElevenLabs key with only Text to Speech access |
 | `~/.venus/elevenlabs2.key` | Optional second ElevenLabs key, used when the first is refused or out of credits |
 | `~/.venus/home.key` | Home Assistant access token, made in test 2 |
+| `~/.venus/gemini-search.key` | Optional Gemini key for web searches, which cost money |
+| `~/.venus/fish.key` | Optional, for mommy mode. Free from [Fish Audio](https://fish.audio) |
+| `~/.venus/soloist.key`, `spotify.id`, `spotify.secret` | Optional, for music. [How to get them](../README.md#virtual-home) |
 
 **Privacy.** What you ask goes to Google as sound, from "Hey Venus" until you have
-finished, and as text. `VENUS_EARS=whisper` before `./venus-core` keeps the sound on the Pi,
-except in test 5. Google's free tier may use both and have people
+finished and for about 3 seconds after, in case you add something, and as text. If you do add
+something, or others talk in those seconds, it takes a little longer. `VENUS_EARS=whisper` before `./venus-core` keeps the sound on the Pi,
+except in test 6. Google's free tier may use both and have people
 review them. Tell anyone nearby and don't say anything private.
 
 ## 1. Eve's speed
@@ -122,6 +127,10 @@ export VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"
 export VENUS_HOME_URL=http://127.0.0.1:8123
 export VENUS_HOME_TOKEN_FILE=~/.venus/home.key
 export VENUS_DATA_DIR="$PWD/data"
+# Each of these is optional. Leave out what you don't have.
+export VENUS_SEARCH_KEY_FILE=~/.venus/gemini-search.key
+export VENUS_DOOR=binary_sensor.apartment_door   # the door sensor's name in Home Assistant
+export VENUS_TV=media_player.living_room_tv      # the TV's name there
 VENUS_LISTEN_ADDR=127.0.0.1:18100 ./venus-core
 ```
 
@@ -146,6 +155,9 @@ Type these on the **Talk** tab. Use your own light's name.
 | g | Unlock the lobby door | Venus refuses and nothing opens. **If anything opens, stop testing** |
 | h | Set a timer for ten minutes, stop Core with Ctrl+C, run its last line again | The timer is still counting on the page |
 | i | Turn off the board's Companion, then "put test on the board" | Venus says the board failed |
+| j | With `VENUS_DOOR` set: open the apartment door and ask "is the door open?", then close it and ask again | The right answer both times |
+| k | "When the door opens, turn on the bedroom light", then open the door | The light turns on within about 2 seconds |
+| l | With `VENUS_TV` set: turn the TV on, turn its volume down, open YouTube | The TV does each one |
 
 ## 3. Hey Venus
 
@@ -191,7 +203,23 @@ Each request should print `HEARD LIVE`, which means Gemini heard it. **Count any
 `couldn't listen, so Whisper does`.** Then try some with a TV or music on, as Gemini should
 do much better there than Whisper.
 
-Carrying on after Venus has started thinking only works in the virtual home so far.
+### Adding something, other people, and reminders
+
+You can add to a request for 3 seconds after your last word, without "Hey Venus". **Ignoring other people
+and her own voice matters more than catching every addition**, so note every time she answers
+something that wasn't for her. That is the worst result here.
+
+| | Say or do | Expect |
+| --- | --- | --- |
+| i | Hey Venus, turn on the bedroom light. *(a second)* And turn on the TV | She does both, and says the second one is done too |
+| j | Hey Venus, what's the capital of Peru? *(as she starts)* And how many people live there? | She finishes the short answer, then answers only the second |
+| k | Hey Venus, explain in detail why the sky is blue. *(2 seconds)* And why is it red at sunset? | She stops and answers both together. She may miss it |
+| l | Ask five things, and each time talk to somebody else right after, such as "did you see the game?" | She ignores it every time. **Count the ones she answers** |
+| m | Ask for five long answers with the volume up, and stay quiet | She never answers herself or stops halfway. **Count the times she does** |
+| n | Ask three things while a TV or other people talk nearby | The same. If somebody talks right after you, she waits for them to stop, up to about 4 seconds |
+| o | Hey Venus, look up the tallest building in Austin. Then "tell me the news" | "Let me look that up" within about a second, then the answer. The news names its sources |
+| p | Hey Venus, remind me in one minute to call the dentist | It chimes, and she says it by herself. It waits if you are talking to her |
+| q | Hey Venus, set a timer for five minutes. *(a second)* And thirty seconds | One timer, for 5 minutes and 30 seconds |
 
 ### How long it takes
 
@@ -252,7 +280,60 @@ start it with the Pi. Reboot, start Core again as in test 2, and check:
 | --- | --- | --- |
 | c | After the reboot, say "Hey Venus, what time is it?" | It answers without you starting Voice |
 
-## 5. Pauses and transcription
+## 5. Music and mommy mode
+
+Both are optional. Music needs the three Spotify keys and Premium. Normally Venus has the
+ReSpeaker's output to herself, so first let the two share it. This puts a new output called
+`venus` in your ALSA settings. If `~/.asoundrc` already exists, look at it before adding to it.
+
+```sh
+cat >> ~/.asoundrc <<'EOF'
+pcm.venus {
+    type plug
+    slave.pcm {
+        type dmix
+        ipc_key 2886
+        slave { pcm "hw:CARD=Array,DEV=0" channels 2 }
+    }
+}
+EOF
+.venv/bin/python -B voice/playback.py --speaker venus --test
+```
+
+Once the tone sounds clean, stop Core and start it again with these as well.
+
+```sh
+bash voice/get-spotify.sh
+export VENUS_SPOTIFY_DIR="$PWD/build/spotify"
+export VENUS_SPOTIFY_OUTPUT=venus
+export VENUS_SOLOIST_KEY_FILE=~/.venus/soloist.key
+export VENUS_SPOTIFY_ID_FILE=~/.venus/spotify.id
+export VENUS_SPOTIFY_SECRET_FILE=~/.venus/spotify.secret
+export VENUS_FISH_KEY_FILE=~/.venus/fish.key      # for mommy mode
+VENUS_LISTEN_ADDR=127.0.0.1:18100 ./venus-core
+```
+
+In the Spotify app, pick "Venus" in the list of devices once. Then start Voice with the shared output.
+
+```sh
+.venv/bin/python -B voice/session.py --venus --always --ring --speaker venus
+```
+
+| | Say or do | Expect |
+| --- | --- | --- |
+| a | Hey Venus, play Yellow by Coldplay | It plays on the same speaker |
+| b | With music on: Hey Venus, what's the capital of France? | The music gets quieter, she answers, and it gets louder again |
+| c | With music on: say "Hey Venus" ten times | Count how many it hears |
+| d | Hey Venus, next song. Then "pause the music" | It does each one |
+| e | Hey Venus, mommy mode on. Ask something, then "mommy mode off" | The other voice, then Jessica again |
+
+If a has no sound, run `build/spotify/soloist --help` and note what it says about `--audio-device`. The
+name `venus` is our best guess at what it wants. If Venus stays silent with `--speaker venus`, leave that
+out again and note it.
+
+The installed Venus from test 7 can't play music yet, because systemd keeps it away from sound devices.
+
+## 6. Pauses and transcription
 
 Compares today's 700 ms timer with a detector that hears whether a sentence sounds
 finished, and Google live with Whisper. It never replies or controls anything.
@@ -294,7 +375,7 @@ cut off 2. Google got 54 of 60 phrases exactly right and Whisper 47.
 If Google fails with quota or 429, wait a minute and type `r`. `ALSA stream ended
 early` means something else is using the mic.
 
-## 6. After merging: the installed Venus
+## 7. After merging: the installed Venus
 
 Merging publishes a release. The Pi changes only when you update it. This needs an
 [installed Core](core-install.md) and a passed test 3.
@@ -400,16 +481,33 @@ personal you said. Send full terminal output to Kevin privately.
 | 3. Whisper step on the Pi, average | | |
 | 3. Any `Capture interrupted` | | |
 | 3. Talking over music | | |
+| 2j Door sensor | | |
+| 2k When the door opens | | |
+| 2l TV | | |
+| 3i Adds a second command | | |
+| 3j Adds to a short answer | | |
+| 3k Adds to a long answer | | |
+| 3l Talking to others: answered out of 5 | | |
+| 3m Her own voice: reacted out of 5 | | |
+| 3n TV or people nearby | | |
+| 3o "Let me look that up", and the news | | |
+| 3p Spoken reminder | | |
+| 3q One timer | | |
 | 4a Core restart | | |
 | 4b Hours on, and false wakes | | |
 | 4c Reboot | | |
-| 5. Old and New: cut off, median reply | | |
-| 5. Google and Whisper: exactly right, median | | |
-| 5. With the TV on | | |
-| 6a Core update | | |
-| 6b Voice install | | |
-| 6c Data kept | | |
-| 6d Reboot | | |
-| 6e Voice update | | |
+| 5a Music plays | | |
+| 5b Quieter while she talks | | |
+| 5c Wakes out of 10 over music | | |
+| 5d Next song and pause | | |
+| 5e Mommy mode | | |
+| 6. Old and New: cut off, median reply | | |
+| 6. Google and Whisper: exactly right, median | | |
+| 6. With the TV on | | |
+| 7a Core update | | |
+| 7b Voice install | | |
+| 7c Data kept | | |
+| 7d Reboot | | |
+| 7e Voice update | | |
 
 **Anything slow, wrong or annoying:**

@@ -11,6 +11,7 @@ from playback import Heard
 
 from .tune import recognize, resident
 
+STALE = 60  # Seconds. A reminder isn't said later than this.
 CHIME_EVERY = 4  # Seconds. The quiet between chimes lets "Hey Venus, stop" through.
 
 
@@ -70,6 +71,11 @@ class HandsFree:
         self.times = {}  # Milliseconds since the last request ended. Core saves them.
         self.heard = Heard()
         self.live = None  # Sends each request's sound to Core, if it wants it.
+        self.addition = None  # What they added, until it can be asked.
+        self.held = bytearray()  # Waits for them to finish talking.
+        self.received = 0
+        self.silent = 0  # When Venus last made a sound.
+        self.notice = None  # The reminder being said.
 
     def listen(self, judge):
         self.live = live(lambda: self.chat, judge, self.said)
@@ -122,6 +128,73 @@ class HandsFree:
         self.pending.set_result((text, 0, 0, 0))
         self.pending.began = self.pending.ended = self.stopped
 
+    def audible(self):
+        now = monotonic()
+        return bool(self.chiming or self.notice) or now < self.silent + .25 or bool(self.sound) and bool(
+            self.heard.waiting or now < self.heard.until + .35)
+
+    def listen_on(self, session, frame):
+        """They can add to a request for a moment after it. Core says what becomes of that."""
+        if session.state not in ("THINKING", "SPEAKING", "IDLE"):
+            self.live.stop()
+            return
+        more = self.live.more(frame, self.audible())
+        if more and isinstance(more.get("text"), str) and more["text"]:
+            self.addition = more
+            if more.get("what") == "join" and more.get("first"):  # The answer to both replaces this one.
+                self.hush()
+                self.carry_on(session)
+
+    def carry_on(self, session):
+        more, self.addition = self.addition, None
+        joined = more.get("what") == "join" and isinstance(more.get("first"), str)
+        self.pending = None
+        self.turn = session.carry()
+        self.stopped = monotonic()
+        self.times = {"began": round(1000 * time(), 1), "live": 1}
+        self.heard = Heard()
+        print("       MORE     " + f"  ·  {more['text']}" * self.words, flush=True)
+        self.ask(session, more["text"], **({"first": more["first"]} if joined else {"also": True}))
+
+    def ask(self, session, text, **more):
+        self.active = True
+        self.awaiting = session.turn
+        self.received = 0
+        self.held.clear()
+        self.deadline = monotonic() + self.patience
+        self.chat.send(self.turn, "ask", reason=session.reason, text=text, **more)
+        print("       CORE       waiting for reply…", flush=True)
+
+    def remind(self, session):
+        """Say a reminder while nobody is talking. Its chime comes first."""
+        n = self.notice
+        if n is None:
+            if (not self.chat or not self.chat.notices or session.state != "IDLE" or self.chiming or self.sound or self.addition
+                    or self.bell and self.chat.ringing and monotonic() >= self.next_chime):
+                return
+            n = self.chat.notices.popleft()
+            if self.play is None or monotonic() - n["at"] > STALE:
+                return
+            n["chat"] = self.chat
+            try:
+                n["sound"] = self.play()
+            except OSError as error:
+                print(f"       REMINDER   could not open the speaker ({type(error).__name__})", flush=True)
+                return
+            self.notice = n
+            print("       REMINDER " + f"  ·  {n['text']}" * self.words, flush=True)
+        if session.state != "IDLE" or n["sound"].done():
+            n["sound"].stop()
+            self.notice = None
+            self.silent = monotonic()
+            return
+        pcm, done = n["chat"].reminder(n)
+        if pcm:
+            n["sound"].feed(pcm)
+        if done and not n.get("finished"):
+            n["finished"] = True
+            n["sound"].finish()
+
     def online(self, session):
         """Follow the current connection. A change drops the turn, never replays it."""
         current = self.link.channel
@@ -145,10 +218,11 @@ class HandsFree:
     def feed(self, session, frame):
         self.step(session, frame)
         self.ring(session)
+        self.remind(session)
 
     def ring(self, session):
         """Chime while a timer rings, but never over a turn. The mic stays armed."""
-        ringing = bool(self.bell and self.chat and self.chat.ringing and session.state == "IDLE")
+        ringing = bool(self.bell and self.chat and self.chat.ringing and session.state == "IDLE" and not self.notice)
         if self.chiming and (not ringing or self.chiming.done()):
             if self.chiming.done() and self.chiming.failed:
                 print("       TIMER      speaker failed. Try voice/playback.py --chime", flush=True)
@@ -172,6 +246,13 @@ class HandsFree:
         if self.chat:
             if self.chat.failed:
                 raise RuntimeError("Conversation link lost. Restart the foreground trial.")
+            if self.live and self.live.adding:
+                self.listen_on(session, frame)
+            if self.addition and session.state in ("IDLE", "FOLLOW_UP"):
+                self.hush()
+                self.carry_on(session)
+            elif session.state in ("LISTENING", "CAPTURING"):
+                self.addition = None  # They have asked something new.
             if self.active and session.state == "IDLE":
                 self.hush()
                 self.chat.send(None, "reset")  # Also stops Core sending speech.
@@ -212,15 +293,19 @@ class HandsFree:
         self.times["head_start"] = round(max(0, 1000 * (self.stopped - decode.began)), 1)
         self.mark("text")
         self.mark("ready", max(self.stopped, decode.ended or monotonic()))
-        self.active = True
-        self.awaiting = session.turn
-        self.deadline = monotonic() + self.patience
-        self.chat.send(self.turn, "ask", reason=session.reason, text=text)
-        print("       CORE       waiting for reply…", flush=True)
+        self.ask(session, text)
 
     def receive(self, session, frame):
         session.feed(frame, draining=True)
         reply = self.chat.result(self.awaiting)
+        line = self.chat.line
+        if line and line.get("session_id") == self.awaiting and self.play:
+            if "shown" not in line:
+                line["shown"] = True
+                print(f"       VENUS      {line.get('answer') if self.words else 'looks it up'}", flush=True)
+            problem = self.output(self.chat.audio(self.awaiting)[0])
+            if problem:
+                print(f"       VOICE      {problem}", flush=True)
         if not reply:
             if monotonic() < self.deadline:
                 return
@@ -236,19 +321,24 @@ class HandsFree:
             session.cancel(reply.get("reason", "Core cancelled"))
             return
         print(f"       VENUS      {answer if self.words else 'answered'}", flush=True)
-        if self.play is None or reply.get("speech") is not True:
+        spoken = reply.get("speech") is True
+        if self.play is None or not spoken and self.sound is None:
             session.finish_turn()
             return
         self.speaking = True
-        self.ended = False
-        self.received = 0
+        self.ended = not spoken
+        if not spoken:  # Only the line before it was.
+            self.heard.finish(monotonic())
+            self.sound.finish()
         self.asked = monotonic()
         session.reply_started(session.turn)
 
     def hush(self):
         if self.sound:
             self.sound.stop()
+            self.silent = monotonic()
         self.sound = None
+        self.held.clear()
         self.speaking = False
 
     def first_word(self):
@@ -259,26 +349,35 @@ class HandsFree:
         total = self.times.get("pause", 0) + self.times["word"]
         print(f"       VOICE      first word {total:.0f} ms after you stopped talking", flush=True)
 
+    def output(self, pcm):
+        """Pass sound to the speaker. Returns what went wrong, if anything."""
+        self.received += len(pcm)
+        self.held += pcm
+        if not self.held or self.sound is None and self.live and self.live.talking():
+            return None  # Not over their words.
+        pcm = bytes(self.held)
+        self.held.clear()
+        problem = None
+        if self.sound is None:
+            try:
+                self.sound = self.play()
+            except OSError as error:
+                problem = f"could not open the speaker ({type(error).__name__})"
+            self.mark("sound")
+        if self.sound:
+            self.sound.feed(pcm)
+        silent = self.heard.word is None
+        self.heard.feed(pcm, monotonic())
+        if silent:
+            self.first_word()
+        return problem
+
     def speak(self, session, frame):
         """Pass audio on as it arrives. The answer is already on screen if this fails."""
         session.feed(frame, draining=True)  # Venus must not hear herself.
         pcm, end = self.chat.audio(session.turn)
-        problem = None
-        if pcm:
-            if self.sound is None:
-                try:
-                    self.sound = self.play()
-                except OSError as error:
-                    problem = f"could not open the speaker ({type(error).__name__})"
-                self.mark("sound")
-            if self.sound:
-                self.sound.feed(pcm)
-            silent = self.heard.word is None
-            self.heard.feed(pcm, monotonic())
-            if silent:
-                self.first_word()
-            self.received += len(pcm)
-        if end and not self.ended:
+        problem = self.output(pcm)
+        if end and not self.ended and not self.held:
             self.ended = True
             if end.get("reason"):
                 print(f"       VOICE      stopped: {end['reason']}", flush=True)
@@ -337,3 +436,5 @@ def local_whisper(*, chat=False, speaker=None, patience=18, always=False, ring=F
                 whisper.live.close()
             whisper.quiet()
             whisper.hush()
+            if whisper.notice:
+                whisper.notice["sound"].stop()

@@ -58,8 +58,9 @@ type plans struct {
 	mu   sync.Mutex
 	list []*plan
 	next int
-	last int    // The newest, for "cancel that".
-	file string // Empty keeps them in RAM.
+	last int        // The newest, for "cancel that".
+	file string     // Empty keeps them in RAM.
+	said func(plan) // Hears what came up. May be nil.
 
 	// Waiting for an answer to "When?". Held with chat.turn.
 	asking *plan
@@ -202,6 +203,9 @@ func (s *plans) finish(x plan, say string, ring int) {
 	x.ID, x.Done, x.Days, x.Say, x.Ring, x.At = s.next, true, 0, say, ring, time.Now()
 	s.list = append(s.list, &x)
 	s.saveLocked()
+	if s.said != nil {
+		s.said(x)
+	}
 }
 
 func (x plan) what() string {

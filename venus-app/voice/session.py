@@ -151,6 +151,16 @@ class Conversation:
         else:
             self._enter("IDLE", "follow-up disabled")
 
+    def carry(self):
+        """Think about what they added. Core has the words already."""
+        self._resumed()
+        self.pcm.clear()
+        self.buffer.reset()
+        self.speech = None
+        self.turn, self.reason = uuid4().hex, "follow_up"
+        self._enter("THINKING", "carried on")
+        return self.turn
+
     def _wake(self, reason):
         self.reason = reason
         self.turn = uuid4().hex

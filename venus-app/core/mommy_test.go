@@ -107,7 +107,7 @@ func TestSayAsMommy(t *testing.T) {
 		return string(b)
 	}
 	for text, want := range map[string]string{"Mommy, turn on light 1": "mommy!", "Turn off light 1": "usual!"} {
-		if p.askAloud(context.Background(), text, false); hear() != want {
+		if p.askAloud(context.Background(), spokenAsk{text: text}); hear() != want {
 			t.Errorf("%q in the wrong voice", text)
 		}
 	}
