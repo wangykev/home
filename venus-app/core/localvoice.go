@@ -31,7 +31,8 @@ const (
 var localVoiceFailed = errors.New("the voice on this computer didn't start or answer")
 
 type pocketSpeech struct {
-	url, voice string
+	url, voice string       // Without voice, the server uses its own.
+	speed      float64      // 0 and 1 leave the voice as it is.
 	start      func() error // Starts the server, or nil if that isn't up to Core.
 
 	mu      sync.Mutex
@@ -62,11 +63,18 @@ func localSpeech(folder string) *pocketSpeech {
 	if voice == "" {
 		voice = pocketVoice
 	}
-	host, port, _ := strings.Cut(pocketAddr, ":")
-	s := &pocketSpeech{url: "http://" + pocketAddr, voice: voice}
+	addr, own := pocketAddr, []string{}
+	if voice == pocketVoice {
+		if quick := quickEve(folder, models); quick != "" {
+			// Its own port, because another program's server has the usual Eve.
+			addr, voice, own = quickAddr, "", []string{"--default-voice", quick}
+		}
+	}
+	host, port, _ := strings.Cut(addr, ":")
+	s := &pocketSpeech{url: "http://" + addr, voice: voice, speed: speedFromEnv("VENUS_LOCAL_SPEED", eveSpeed)}
 	s.start = func() error {
-		cmd := exec.Command(program, "serve", "--host", host, "--port", port)
-		cmd.Env = append(os.Environ(), "HF_HOME="+models, "HF_HUB_DISABLE_TELEMETRY=1", "RAYON_NUM_THREADS=2") // More threads don't start it sooner.
+		cmd := exec.Command(program, append([]string{"serve", "--host", host, "--port", port, "--quantize"}, own...)...) // Sounds the same, and is twice as fast on a Pi.
+		cmd.Env = append(os.Environ(), "HF_HOME="+models, "HF_HUB_DISABLE_TELEMETRY=1", "RAYON_NUM_THREADS=1")           // One worker kept Pi 5 playback gap-free under load.
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -76,6 +84,54 @@ func localSpeech(folder string) *pocketSpeech {
 		return nil
 	}
 	return s
+}
+
+// voiceFromEnv picks what speaks through the Pi's speaker. VENUS_LOCAL_SPEECH_DIR
+// is the folder get-voice.sh made.
+func voiceFromEnv() speechSynthesizer {
+	online := speechFromEnv()
+	folder := os.Getenv("VENUS_LOCAL_SPEECH_DIR")
+	if folder == "" {
+		return online
+	}
+	local := localSpeech(folder)
+	if local == nil {
+		log.Print("VENUS_LOCAL_SPEECH_DIR has no voice in it. Run voice/get-voice.sh. Using ElevenLabs if it has a key.")
+	}
+	v := pickVoice(os.Getenv("VENUS_SPEECH"), "both", online, local)
+	warmUp(v)
+	return v
+}
+
+// pickVoice follows VENUS_SPEECH, which is "both", "local" or "elevenlabs".
+// Both means ElevenLabs with the local voice as backup. A missing voice leaves
+// the other one.
+func pickVoice(choice, usual string, online speechSynthesizer, local *pocketSpeech) speechSynthesizer {
+	switch choice {
+	case "both", "local", "elevenlabs":
+	default:
+		if choice != "" {
+			log.Printf("VENUS_SPEECH can be both, local or elevenlabs. Using %s.", usual)
+		}
+		choice = usual
+	}
+	switch {
+	case local == nil || choice == "elevenlabs":
+		return online
+	case online == nil || choice == "local":
+		return local
+	}
+	return &backedSpeech{first: online, backup: local, by: jessicaBy}
+}
+
+// warmUp starts the local voice's server, if v uses it.
+func warmUp(v speechSynthesizer) {
+	if b, ok := v.(*backedSpeech); ok {
+		v = b.backup
+	}
+	if local, ok := v.(*pocketSpeech); ok {
+		go local.warm()
+	}
 }
 
 func (s *pocketSpeech) healthy(ctx context.Context) bool {
@@ -132,7 +188,10 @@ func (s *pocketSpeech) warm() {
 }
 
 func (s *pocketSpeech) ask(ctx context.Context, text string) (*http.Response, error) {
-	form := url.Values{"text": {text}, "voice_url": {s.voice}}
+	form := url.Values{"text": {text}}
+	if s.voice != "" {
+		form.Set("voice_url", s.voice)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+"/tts", strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
@@ -142,6 +201,18 @@ func (s *pocketSpeech) ask(ctx context.Context, text string) (*http.Response, er
 }
 
 func (s *pocketSpeech) Synthesize(ctx context.Context, text string) (io.ReadCloser, error) {
+	parts := pieces(text)
+	first, err := s.piece(ctx, parts[0])
+	if err != nil {
+		return nil, err
+	}
+	return &joined{ctx: ctx, open: s.piece, now: first, rest: parts[1:]}, nil
+}
+
+func (s *pocketSpeech) piece(ctx context.Context, text string) (io.ReadCloser, error) {
+	clock := timelineOf(ctx)
+	name := clock.next("eve")
+	clock.mark(name + " asked")
 	res, err := s.ask(ctx, text)
 	if err != nil && ctx.Err() == nil {
 		if err = s.ready(ctx); err == nil {
@@ -162,7 +233,12 @@ func (s *pocketSpeech) Synthesize(ctx context.Context, text string) (io.ReadClos
 		res.Body.Close()
 		return nil, localVoiceFailed
 	}
-	return &slower{from: body, close: res.Body.Close}, nil
+	clock.mark(name + " first sound")
+	var sound io.ReadCloser = &slower{from: body, close: res.Body.Close}
+	if s.speed > 1 {
+		sound = &sped{ReadCloser: sound, tempo: tempo{speed: s.speed}}
+	}
+	return markFirst(clock, name+" first word", trim(sound, pauseAfter(text))), nil
 }
 
 // skipHeader reads up to the sound in a WAV stream of mono S16_LE at 24 kHz.

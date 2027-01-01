@@ -19,6 +19,7 @@ SAMPLES = SAMPLE_RATE // FRAMES_PER_SECOND
 WINDOW = Struct(f"<{SAMPLES}h")
 STEREO = Struct(f"<{2 * SAMPLES}h")
 HISTORY_FRAMES = 3 * FRAMES_PER_SECOND
+PERIOD_MS = 20  # By itself, arecord hands over 125 ms at a time, and Voice only acts when sound arrives.
 DEFAULT_DEVICE = "hw:CARD=Array,DEV=0"
 
 
@@ -63,6 +64,7 @@ def read_pcm(device: str, samples: int, deadline: float) -> Iterator[bytes]:
     command = [
         "arecord", "-q", "--fatal-errors", "-D", device, "-t", "raw",
         "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "2",
+        f"--period-time={PERIOD_MS}000", "--buffer-time=500000",
     ]
     if samples != inf:
         command += ["-s", str(samples)]

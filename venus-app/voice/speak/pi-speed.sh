@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Can this Raspberry Pi speak with Pocket TTS's Eve without gaps? Needs no keys,
-# speaker or sudo. Downloads about 250 MB into ~/venus-voice-test and changes
+# Which of Pocket TTS's Eve models can this Raspberry Pi speak with, without gaps?
+# Shows where each gap is, with the Pi idle and busy. Takes a few minutes. Needs no keys,
+# speaker or sudo. Downloads about 400 MB into ~/venus-voice-test and changes
 # nothing else. Delete that folder afterwards.
 set -euo pipefail
 case "$(uname -s)-$(uname -m)" in
@@ -36,30 +37,44 @@ answers = [
 
 
 def say(text):
-    """Return the sound, the wait for it, the longest gap in playing it, and the total time."""
+    """Return the sound, and when each piece arrived with the seconds of sound so far."""
     start = time.monotonic()
     form = urllib.parse.urlencode({"text": text, "voice_url": "eve"}).encode()
-    data, first, gap = b"", None, 0.0
+    data, pieces = b"", []
     with urllib.request.urlopen(url + "/tts", form, timeout=120) as r:
         while chunk := r.read1(65536):
-            now = time.monotonic() - start
-            at = data.find(b"data") + 8
-            have = len(data) - at if at > 7 else 0
             data += chunk
-            if have > 0:
-                gap = max(gap, now - first - have / RATE)
-            elif b"data" in data and len(data) > data.find(b"data") + 8:
-                first = now
-    if first is None:
+            at = data.find(b"data") + 8
+            if at > 7 and len(data) > at:
+                pieces.append((time.monotonic() - start, (len(data) - at) / RATE))
+    if not pieces:
         sys.exit("Pocket TTS sent no sound.")
-    return data[data.find(b"data") + 8:], first, gap, time.monotonic() - start
+    return data[data.find(b"data") + 8:], pieces
 
 
-def test(label, *options):
+def measure(label, pieces):
+    """Return the first sound, longest gap and speed. Describe any gap you could hear."""
+    first = pieces[0][0]
+    gap, where = 0.0, ""
+    for (before, have), (now, more) in zip(pieces, pieces[1:]):
+        if now - first - have > gap:
+            gap = now - first - have
+            where = f"at {have:.2f} s, after waiting {now - before:.2f} s for {more - have:.2f} s of sound"
+    if gap > .05:
+        print(f"    gap of {gap:.2f} s {where} ({label})")
+    return first, gap, pieces[-1][1], pieces[-1][0]
+
+
+def test(label, *options, threads=None):
+    env = {**os.environ, "HF_HOME": str(here / "models"), "HF_HUB_DISABLE_TELEMETRY": "1"}
+    if threads:
+        env["RAYON_NUM_THREADS"] = threads
     with open(here / "server.log", "ab") as log:
+        log.write(f"\n=== {label}\n".encode())
+        log.flush()
         server = subprocess.Popen(
-            [program, "serve", "--host", "127.0.0.1", "--port", "18126", *options], stdout=log, stderr=log,
-            env={**os.environ, "HF_HOME": str(here / "models"), "HF_HUB_DISABLE_TELEMETRY": "1"})
+            [program, "serve", "--host", "127.0.0.1", "--port", "18126", *options], stdout=log, stderr=log, env=env)
+        busy = []
         try:
             end = time.monotonic() + 900
             while True:
@@ -71,20 +86,36 @@ def test(label, *options):
                 except OSError:
                     time.sleep(.2)
             say("Hello.")  # Loads the voice.
-            made = [say(text) for text in answers]
+            for load in (0, 2):
+                # Two busy cores stand in for Whisper and the rest of Venus.
+                busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(load)]
+                state = "busy" if load else "idle"
+                made = [say(text) for _ in range(2) for text in answers]
+                seen = [measure(f"{label}, {state}, answer {i % 3 + 1}, try {i // 3 + 1}", m[1])
+                        for i, m in enumerate(made)]
+                print(f"{label:17} {state}: {sum(s[2] for s in seen) / sum(s[3] for s in seen):.2f}x playing speed, "
+                      f"first sound {min(s[0] for s in seen):.2f}-{max(s[0] for s in seen):.2f} s, "
+                      f"longest gap {max(s[1] for s in seen):.2f} s", flush=True)
+                if not load:
+                    with wave.open(str(here / f"{label.replace(' ', '-')}.wav"), "wb") as w:
+                        w.setnchannels(1)
+                        w.setsampwidth(2)
+                        w.setframerate(24000)
+                        w.writeframes(b"".join(m[0] for m in made[:3]))
             status = pathlib.Path(f"/proc/{server.pid}/status").read_text()
         finally:
-            server.kill()
-            server.wait()
+            for b in (*busy, server):
+                b.kill()
+                b.wait()
     memory = next(int(line.split()[1]) // 1024 for line in status.splitlines() if line.startswith("VmHWM"))
-    speed = sum(len(m[0]) for m in made) / RATE / sum(m[3] for m in made)
-    print(f"{label}: {speed:.2f}x playing speed, first sound {max(m[1] for m in made):.2f} s, "
-          f"longest gap {max(m[2] for m in made):.2f} s, memory {memory} MB", flush=True)
-    with wave.open(str(here / f"{label}.wav"), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(24000)
-        w.writeframes(b"".join(m[0] for m in made))
+    print(f"{'':17} memory {memory} MB, {heat()}", flush=True)
+
+
+def heat():
+    try:
+        return f"{int(pathlib.Path('/sys/class/thermal/thermal_zone0/temp').read_text()) / 1000:.0f} C"
+    except OSError:
+        return "temperature unknown"
 
 
 print("\n--- Send back everything below ---")
@@ -93,10 +124,10 @@ try:
 except OSError:
     print("Not a Pi")
 print(next(line for line in open("/proc/meminfo") if line.startswith("MemTotal")).strip())
-test("normal")
-test("smaller", "--quantize")
-try:
-    print(f"Temperature: {int(pathlib.Path('/sys/class/thermal/thermal_zone0/temp').read_text()) / 1000:.0f} C")
-except OSError:
-    pass
+print("Other programs before the test: load", os.getloadavg()[0])
+test("smaller", "--quantize")  # As tested first, on every core.
+test("smaller 1 thread", "--quantize", threads="1")
+test("smaller 2 threads", "--quantize", threads="2")
+test("normal 1 thread", threads="1")
+test("18m 1 thread", "--language", "english_18m_2026-10", threads="1")  # Only if the Pi is too slow for the others.
 PY

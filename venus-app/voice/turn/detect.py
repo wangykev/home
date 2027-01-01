@@ -26,6 +26,8 @@ def _session(name, threads):
     options = ort.SessionOptions()
     options.inter_op_num_threads = 1
     options.intra_op_num_threads = threads
+    # Otherwise its threads stay busy after each answer, and Whisper takes three times as long.
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 

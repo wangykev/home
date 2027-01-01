@@ -46,7 +46,7 @@ func fakeEleven(t *testing.T, replies ...string) elevenLabs {
 		c.ReadMessage() // Stay open until the client leaves.
 	}))
 	t.Cleanup(server.Close)
-	return elevenLabs{"ws" + strings.TrimPrefix(server.URL, "http"), "mock-secret", "v1"}
+	return elevenLabs{url: "ws" + strings.TrimPrefix(server.URL, "http"), key: "mock-secret", voice: "v1"}
 }
 
 func audioJSON(pcm string) string {
@@ -132,7 +132,7 @@ func TestSpeechKeyRotation(t *testing.T) {
 		http.Error(w, `{"detail":{"code":"insufficient_credits"}}`, http.StatusPaymentRequired)
 	}))
 	t.Cleanup(broke.Close)
-	r402 := rotation(elevenLabs{"ws" + strings.TrimPrefix(broke.URL, "http"), "mock-secret", "v1"}, good)
+	r402 := rotation(elevenLabs{url: "ws" + strings.TrimPrefix(broke.URL, "http"), key: "mock-secret", voice: "v1"}, good)
 	if got, err := say(r402); got != "ok" || err != nil || r402.current.Load() != 1 {
 		t.Error("HTTP 402", got, err)
 	}
@@ -167,7 +167,7 @@ func TestSpeechFromEnv(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key")
 	os.WriteFile(path, []byte("k\n"), 0o600)
 	t.Setenv("VENUS_ELEVENLABS_KEY_FILE", path)
-	if got := speechFromEnv(); got != (elevenLabs{elevenURL, "k", jessica}) {
+	if got, ok := speechFromEnv().(elevenLabs); !ok || got.url != elevenURL || got.key != "k" || got.voice != jessica || got.spare == nil {
 		t.Fatal("unexpected default", got)
 	}
 	t.Setenv("VENUS_ELEVENLABS_BACKUP_KEY_FILE", path)

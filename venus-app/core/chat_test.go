@@ -108,12 +108,12 @@ func TestChatDisconnectAndReset(t *testing.T) {
 		}
 	}
 	exchange(map[string]any{"type": "hello", "version": 1, "capabilities": []string{"text"}}, "ready")
-	exchange(chatEvent{"ask", sid, "wake_word", "first"}, "done")
+	exchange(chatEvent{Type: "ask", ID: sid, Reason: "wake_word", Text: "first"}, "done")
 	if err := ws.WriteJSON(chatEvent{Type: "reset"}); err != nil {
 		t.Fatal(err)
 	}
-	exchange(chatEvent{"ask", strings.Repeat("1", 32), "follow_up", "orphan"}, "cancel")
-	ws.WriteJSON(chatEvent{"ask", sid, "wake_word", "wait"})
+	exchange(chatEvent{Type: "ask", ID: strings.Repeat("1", 32), Reason: "follow_up", Text: "orphan"}, "cancel")
+	ws.WriteJSON(chatEvent{Type: "ask", ID: sid, Reason: "wake_word", Text: "wait"})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -146,7 +146,7 @@ func TestChatWaitsBeyondHelloDeadline(t *testing.T) {
 	}
 	// Synthetic playback advances faster than real time. Wait like a person at IDLE.
 	time.Sleep(3300 * time.Millisecond)
-	if err := ws.WriteJSON(chatEvent{"ask", sid, "wake_word", "hello"}); err != nil {
+	if err := ws.WriteJSON(chatEvent{Type: "ask", ID: sid, Reason: "wake_word", Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	var reply map[string]string
@@ -228,7 +228,7 @@ func TestChatSpeech(t *testing.T) {
 			ask := func(id string) {
 				t.Helper()
 				var done map[string]any
-				ws.WriteJSON(chatEvent{"ask", id, "wake_word", "first"})
+				ws.WriteJSON(chatEvent{Type: "ask", ID: id, Reason: "wake_word", Text: "first"})
 				if ws.ReadJSON(&done) != nil || done["type"] != "done" || done["answer"] == "" || (done["speech"] == true) != (tc.bytes >= 0) {
 					t.Fatal("unexpected answer", done)
 				}

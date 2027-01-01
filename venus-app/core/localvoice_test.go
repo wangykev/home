@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 )
@@ -63,22 +64,25 @@ func TestSlower(t *testing.T) {
 }
 
 func TestLocalSpeech(t *testing.T) {
-	up, asked := false, ""
+	var up atomic.Bool
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !up {
+		if !up.Load() {
 			panic(http.ErrAbortHandler) // As if nothing listens.
 		}
 		if r.URL.Path == "/tts" {
-			if asked = r.FormValue("voice_url") + ": " + r.FormValue("text"); r.FormValue("text") == "bad" {
+			if r.FormValue("text") == "bad" {
 				w.WriteHeader(400)
 				return
+			}
+			if asked := r.FormValue("voice_url") + ": " + r.FormValue("text"); asked != "eve: 50% & more" {
+				t.Errorf("unexpected request: %q", asked)
 			}
 			w.Write(wav24(toneAt(440, 24000, 2400)))
 		}
 	}))
 	defer s.Close()
 	starts := 0
-	v := &pocketSpeech{url: s.URL, voice: "eve", start: func() error { starts++; up = true; return nil }}
+	v := &pocketSpeech{url: s.URL, voice: "eve", start: func() error { starts++; up.Store(true); return nil }}
 	for range 2 {
 		audio, err := v.Synthesize(context.Background(), "50% & more")
 		if err != nil {
@@ -86,8 +90,8 @@ func TestLocalSpeech(t *testing.T) {
 		}
 		pcm, err := io.ReadAll(audio)
 		audio.Close()
-		if err != nil || len(pcm) != 3200 || asked != "eve: 50% & more" {
-			t.Errorf("%d bytes for %q, %v", len(pcm), asked, err)
+		if err != nil || len(pcm) != 3200 {
+			t.Errorf("%d bytes, %v", len(pcm), err)
 		}
 	}
 	if starts != 1 {
@@ -101,7 +105,7 @@ func TestLocalSpeech(t *testing.T) {
 	if _, err := v.Synthesize(ctx, "Hi"); !errors.Is(err, context.Canceled) {
 		t.Errorf("stopped = %v", err)
 	}
-	up = false
+	up.Store(false)
 	broken := &pocketSpeech{url: s.URL, start: func() error { return errors.New("no program") }}
 	if _, err := broken.Synthesize(context.Background(), "Hi"); !errors.Is(err, localVoiceFailed) {
 		t.Errorf("broken = %v", err)
@@ -131,8 +135,13 @@ func TestVirtualVoiceChoice(t *testing.T) {
 	os.MkdirAll(filepath.Join(folder, "pocket-tts-1"), 0o755)
 	os.MkdirAll(filepath.Join(folder, "models"), 0o755)
 	os.WriteFile(filepath.Join(folder, "pocket-tts-1", "pocket-tts.exe"), nil, 0o755)
-	if v, local := virtualVoice(folder, "", eleven); v == eleven || !local {
+	if v, local := virtualVoice(folder, "", eleven); local {
 		t.Errorf("installed = %v", v)
+	} else if b, ok := v.(*backedSpeech); !ok || b.first != eleven {
+		t.Errorf("installed = %v", v)
+	}
+	if v, local := virtualVoice(folder, "local", eleven); v == eleven || !local {
+		t.Errorf("chosen local = %v", v)
 	}
 	if v, local := virtualVoice(folder, "elevenlabs", eleven); v != eleven || local {
 		t.Errorf("chosen = %v", v)

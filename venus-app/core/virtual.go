@@ -372,6 +372,7 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	prepare(p.mouth)
 	text, err := p.ears(ctx, pcm)
 	if r.Context().Err() != nil {
 		return
@@ -385,12 +386,19 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 		fail(w, http.StatusBadGateway, explain(err))
 		return
 	}
+	text = heard(text)
+	wait, ends := p.pauseWords(text)
+	send(w, http.StatusOK, map[string]any{"text": text, "wait": wait, "ends": ends})
+}
+
+// pauseWords is how much silence these words deserve, in ms: wait if they need
+// more after them, and ends if they don't. The page and Voice both use it.
+func (p *panel) pauseWords(text string) (wait, ends int) {
 	p.chat.mu.Lock()
 	last := p.chat.lastText
 	p.chat.mu.Unlock()
-	text = heard(text)
-	wait := replies(last, text)
-	send(w, http.StatusOK, map[string]any{"text": text, "wait": wait, "ends": whole(text, wait)})
+	wait = replies(last, text)
+	return wait, whole(text, wait)
 }
 
 // sayAloud streams one reply as 16 kHz mono S16_LE.
@@ -419,10 +427,14 @@ func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 		defer audio.Close()
 	}
 	started := false
-	batch := make([]byte, 3200)
+	batch := make([]byte, speechBatch)
 	for total := 0; err == nil && total < maxSpeech; {
 		var n int
-		n, err = io.ReadFull(audio, batch)
+		size := speechBatch
+		if total < speechBatch {
+			size = firstBatch
+		}
+		n, err = io.ReadFull(audio, batch[:size])
 		n -= n % 2
 		total += n
 		if n == 0 {
@@ -507,12 +519,12 @@ func useKeyFiles(folder string) {
 	}
 }
 
-// virtualVoice prefers the free voice, so trying things out costs no credits.
+// virtualVoice sounds like the real Venus. VENUS_SPEECH=local costs no credits.
+// local means that answers stay on this computer.
 func virtualVoice(folder, choice string, paid speechSynthesizer) (voice speechSynthesizer, local bool) {
-	if v := localSpeech(folder); v != nil && choice != "elevenlabs" {
-		return v, true
-	}
-	return paid, false
+	voice = pickVoice(choice, "both", paid, localSpeech(folder))
+	_, local = voice.(*pocketSpeech)
+	return voice, local
 }
 
 func virtualPanel() *panel {
@@ -534,9 +546,7 @@ func virtualPanel() *panel {
 	}
 	c.videos = youtubeFinder(youtubeSearchURL, keyFromEnv("VENUS_YOUTUBE_KEY_FILE"))
 	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
-	if v, ok := c.mouth.(*pocketSpeech); ok {
-		go v.warm()
-	}
+	warmUp(c.mouth)
 	if j := smartTurn(".."); j != nil {
 		c.turns = func(_ context.Context, pcm []byte) (float64, error) { return j.score(pcm) }
 		go j.warm()

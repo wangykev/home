@@ -23,7 +23,7 @@ def full_speed():
 
 def main():
     full_speed()
-    judge = SmartTurn(threads=4)
+    judge = SmartTurn(threads=2)
     judge(np.zeros(RATE))  # The first run is slower.
     print("ready", flush=True)
     while head := sys.stdin.buffer.read(4):

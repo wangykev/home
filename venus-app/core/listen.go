@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -727,6 +728,20 @@ func asJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 // earWords are what people say to Venus that is easily heard as something else.
 var earWords = []string{"Venus", "lights", "kitchen lights", "living room", "light two", "timer", "volume up", "volume down", "dim", "Netflix", "YouTube", "Spotify", "playlist", "remind me", "board"}
+
+// earsForVoice is for the Pi, where Voice has Whisper itself. VENUS_EARS=whisper
+// keeps the sound there.
+func earsForVoice() *liveEars {
+	choice := os.Getenv("VENUS_EARS")
+	if choice == "" {
+		choice = "google"
+	}
+	ears := liveEarsFromEnv(choice, geminiKeys(), keyFromEnv("VENUS_DEEPGRAM_KEY_FILE"), nil)
+	if ears != nil {
+		log.Printf("%s turns spoken requests into words. VENUS_EARS=whisper keeps their sound on this computer.", ears.name)
+	}
+	return ears
+}
 
 // liveEarsFromEnv picks who listens: google, deepgram, or whisper on this computer.
 func liveEarsFromEnv(choice string, google []string, deepgram string, whisper transcriber) *liveEars {

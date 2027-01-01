@@ -33,7 +33,7 @@ func handler(p *panel) http.Handler {
 	if token := os.Getenv("VENUS_VOICE_TOKEN"); token != "" {
 		host, _, err := net.SplitHostPort(listenAddr())
 		if err == nil && net.ParseIP(host).IsLoopback() && tokenPattern.MatchString(token) {
-			mux.HandleFunc("GET /ws/voice", coreVoice(token, p, localWhisper(os.Getenv("VENUS_WHISPER_MODEL")), speechFromEnv()))
+			mux.HandleFunc("GET /ws/voice", coreVoice(token, p, localWhisper(os.Getenv("VENUS_WHISPER_MODEL")), voiceFromEnv()))
 		} else {
 			log.Print("Voice disabled. Use a loopback address and a 64-character lowercase hex token.")
 		}
@@ -110,7 +110,7 @@ func main() {
 	} else if len(os.Args) == 2 && os.Args[1] == "--virtual" {
 		p = virtualPanel()
 		var helpers []interface{ stop() } // Programs that end with Core.
-		if v, ok := p.mouth.(*pocketSpeech); ok {
+		if v, ok := p.mouth.(interface{ stop() }); ok {
 			helpers = append(helpers, v)
 		}
 		if p.earsServer != nil {

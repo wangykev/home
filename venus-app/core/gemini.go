@@ -209,7 +209,9 @@ func geminiPost(ctx context.Context, client *http.Client, address, key string, d
 	if err != nil {
 		return unavailable
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+	traced, done := timeRequest(ctx, "gemini")
+	defer done()
+	req, err := http.NewRequestWithContext(traced, http.MethodPost, address, bytes.NewReader(body))
 	if err != nil {
 		return unavailable
 	}

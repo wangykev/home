@@ -245,6 +245,7 @@ func panelFromEnv() *panel {
 	c.password, c.broken = password, !ok
 	c.respond = geminiFromEnv()
 	c.lookups = liveFromEnv()
+	c.hears = earsForVoice()
 	p := newPanel(c)
 	if p.home != nil {
 		go p.home.watch()
@@ -595,6 +596,7 @@ func (p *panel) leave() { <-p.chat.turn }
 func (p *panel) answer(ctx context.Context, x *exchange, how string) error {
 	limited, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	prepare(p.mouth)
 	remembers, _, _ := p.chat.memory()
 	x.At, x.Fresh = time.Now(), remembers == 0
 	err := p.carryOut(limited, x)

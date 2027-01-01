@@ -1,13 +1,49 @@
 """Keep capture running while one completed turn goes to the local Whisper process."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import sys
-from time import monotonic
+from time import monotonic, time
+from uuid import uuid4
+
+from live import live
+from playback import Heard
 
 from .tune import recognize, resident
 
 CHIME_EVERY = 4  # Seconds. The quiet between chimes lets "Hey Venus, stop" through.
+
+
+class Draft:
+    """What Core makes of the words so far. It knows the rules for both the page and Voice."""
+
+    def __init__(self, decode, chat):
+        self.decode = decode
+        self.chat = chat
+        self.turn = uuid4().hex
+        self.asked = None
+        self.answer = None
+
+    def done(self):
+        if self.answer is not None:
+            return True
+        if not self.decode.done():
+            return False
+        if self.asked is None:
+            text = "" if self.decode.exception() else self.decode.result()[0]
+            if not self.chat or not text or not text.isprintable() or len(text.encode()) > 2048:
+                self.answer = 0, 0
+                return True
+            self.asked = monotonic()
+            self.chat.send(self.turn, "words", text=text)
+            return False
+        self.answer = self.chat.judged(self.turn)
+        if self.answer is None and monotonic() - self.asked > 0.3:
+            self.answer = 0, 0  # Never keep anyone waiting for this.
+        return self.answer is not None
+
+    def result(self):
+        return self.answer
 
 
 class HandsFree:
@@ -27,15 +63,64 @@ class HandsFree:
         self.active = False
         self.decode = submit
         self.pending = None
+        self.early = None  # A decode that began before the request was sure to be over.
         self.turn = None
+        self.stopped = 0  # When the last request ended, after its closing pause.
         self.transcripts = 0
+        self.times = {}  # Milliseconds since the last request ended. Core saves them.
+        self.heard = Heard()
+        self.live = None  # Sends each request's sound to Core, if it wants it.
+
+    def listen(self, judge):
+        self.live = live(lambda: self.chat, judge, self.said)
+
+    def mark(self, name, at=None):
+        self.times[name] = round(1000 * ((monotonic() if at is None else at) - self.stopped), 1)
+
+    def start(self, pcm):
+        began = monotonic()
+        decode = self.decode(pcm)
+        decode.began, decode.ended = began, None
+        decode.add_done_callback(lambda done: setattr(done, "ended", monotonic()))
+        return decode
+
+    def guess(self, pcm):
+        """Read the request so far, if Whisper is free, and return what its words say.
+
+        None means it went on after all.
+        """
+        if pcm is None:
+            if self.early and self.early.done():
+                self.early = None
+            elif self.early:
+                self.early.dropped = True  # Whisper can't stop halfway.
+        elif self.early is None or self.early.done():
+            self.early = self.start(pcm)
+            return Draft(self.early, self.chat)
+        return None
 
     def submit(self, turn, pcm):
         if self.pending is not None:
             raise RuntimeError("Previous transcription still running")
         self.turn = turn
-        self.deadline = monotonic() + 45
-        self.pending = self.decode(pcm)
+        self.stopped = monotonic()
+        self.times = {"began": round(1000 * time(), 1)}
+        self.heard = Heard()
+        self.deadline = self.stopped + 45
+        early, self.early = self.early, None
+        self.pending = self.start(pcm) if early is None or getattr(early, "dropped", False) else early
+        if self.chat:
+            self.chat.send(turn, "heard")  # Core gets its voice ready meanwhile.
+
+    def said(self, turn, text):
+        """Core heard the request itself. Whisper isn't needed."""
+        self.turn = turn
+        self.stopped = monotonic()
+        self.times = {"began": round(1000 * time(), 1), "live": 1}
+        self.heard = Heard()
+        self.pending = Future()
+        self.pending.set_result((text, 0, 0, 0))
+        self.pending.began = self.pending.ended = self.stopped
 
     def online(self, session):
         """Follow the current connection. A change drops the turn, never replays it."""
@@ -109,18 +194,24 @@ class HandsFree:
             if monotonic() >= self.deadline:
                 raise TimeoutError("Local Whisper timed out")
             return
-        text, delay, _, _ = self.pending.result()
-        self.pending = None
+        decode, self.pending = self.pending, None
+        text, delay, _, _ = decode.result()
         if session.turn != self.turn or session.state != "THINKING":
             return
         if not text or not text.isprintable() or len(text.encode()) > 2048:
             session.cancel("no text recognized")
             return
         self.transcripts += 1
-        print(f"       WHISPER    {delay:.0f} ms" + f"  ·  {text}" * self.words, flush=True)
+        who = "HEARD LIVE" if "live" in self.times else f"WHISPER    {delay:.0f} ms"
+        print(f"       {who}" + f"  ·  {text}" * self.words, flush=True)
         if self.chat is None:
             session.finish_turn()
             return
+        self.times["pause"] = session.paused
+        self.times["whisper"] = round(delay, 1)
+        self.times["head_start"] = round(max(0, 1000 * (self.stopped - decode.began)), 1)
+        self.mark("text")
+        self.mark("ready", max(self.stopped, decode.ended or monotonic()))
         self.active = True
         self.awaiting = session.turn
         self.deadline = monotonic() + self.patience
@@ -139,6 +230,7 @@ class HandsFree:
             session.cancel("Core took too long")
             return
         self.awaiting = None
+        self.mark("answer")
         answer = reply.get("answer")
         if reply["type"] != "done" or not isinstance(answer, str) or not answer.isprintable() or not answer:
             session.cancel(reply.get("reason", "Core cancelled"))
@@ -159,6 +251,14 @@ class HandsFree:
         self.sound = None
         self.speaking = False
 
+    def first_word(self):
+        if self.heard.word is None:
+            return
+        self.mark("playing", self.heard.started)
+        self.mark("word", self.heard.word)
+        total = self.times.get("pause", 0) + self.times["word"]
+        print(f"       VOICE      first word {total:.0f} ms after you stopped talking", flush=True)
+
     def speak(self, session, frame):
         """Pass audio on as it arrives. The answer is already on screen if this fails."""
         session.feed(frame, draining=True)  # Venus must not hear herself.
@@ -170,14 +270,22 @@ class HandsFree:
                     self.sound = self.play()
                 except OSError as error:
                     problem = f"could not open the speaker ({type(error).__name__})"
-                print(f"       VOICE      first audio after {1000 * (monotonic() - self.asked):.0f} ms", flush=True)
+                self.mark("sound")
             if self.sound:
                 self.sound.feed(pcm)
+            silent = self.heard.word is None
+            self.heard.feed(pcm, monotonic())
+            if silent:
+                self.first_word()
             self.received += len(pcm)
         if end and not self.ended:
             self.ended = True
             if end.get("reason"):
                 print(f"       VOICE      stopped: {end['reason']}", flush=True)
+            silent = self.heard.word is None
+            self.heard.finish(monotonic())
+            if silent:
+                self.first_word()
             if self.sound:
                 self.sound.finish()
         if self.sound and self.sound.done() and self.sound.failed:
@@ -190,7 +298,10 @@ class HandsFree:
         elif not self.ended or (self.sound and not self.sound.done()):
             return
         self.hush()
-        self.chat.send(session.turn, "played")
+        if self.heard.started is not None:
+            self.times["gap"] = round(1000 * max(self.heard.gaps, default=0), 1)
+            self.times["gaps"] = len(self.heard.gaps)
+        self.chat.send(session.turn, "played", times=self.times)
         session.playback_done(session.turn)
 
 
@@ -222,5 +333,7 @@ def local_whisper(*, chat=False, speaker=None, patience=18, always=False, ring=F
         try:
             yield whisper
         finally:
+            if whisper.live:
+                whisper.live.close()
             whisper.quiet()
             whisper.hush()

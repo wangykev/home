@@ -52,14 +52,19 @@ class Channel:
         self.speaking = None  # The turn that incoming audio belongs to.
         self.speech = bytearray()
         self.speech_end = None
+        self.words = None  # Core's latest answer about a pause.
         self.ringing = False  # A timer is ringing in Core.
+        self.listens = False  # Core can hear a request as it is spoken.
+        self.listened = None  # What it heard, or why it couldn't.
+        self.judge = None  # The request whose pause it wants judged.
 
     def send(self, turn, kind, **fields):
         with self.lock:
             if self.failed:
                 return
             if kind == "reset":
-                self.pending.clear()
+                # A finished answer still counts, and carries its timings.
+                self.pending = deque(item for item in self.pending if item[1] == "played")
                 self.turn = self.reply = self.speech_end = None
                 self.speech.clear()
             elif kind in ("wake", "ask"):
@@ -99,10 +104,19 @@ class Channel:
                     self.speech += raw
             return
         reply = json.loads(raw)
-        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing"):
+        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing", "words", "listened", "judge"):
             raise ValueError("unexpected Core response")
         if reply["type"] == "ringing":
             self.ringing = reply.get("on") is True
+            return
+        if reply["type"] == "words":
+            self.words = reply
+            return
+        if reply["type"] == "listened":
+            self.listened = reply
+            return
+        if reply["type"] == "judge":
+            self.judge = reply.get("session_id")
             return
         turn = reply.get("session_id")
         with self.lock:
@@ -128,6 +142,13 @@ class Channel:
             pcm = bytes(self.speech)
             self.speech.clear()
             return pcm, self.speech_end
+
+    def judged(self, turn):
+        """Core's (wait, ends) in ms for the words sent as this turn, or None before it answers."""
+        reply = self.words
+        if not reply or reply.get("session_id") != turn:
+            return None
+        return tuple(ms if type(ms) is int and 0 <= ms <= 5000 else 0 for ms in (reply.get("wait"), reply.get("ends")))
 
     def result(self, turn):
         with self.lock:
@@ -178,7 +199,7 @@ class Link:
         problem = None
         profile = {"speech": self.speech} if self.speech else {}
         if self.speech == "gemini":
-            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.wanted + ["ring"] * self.ring}
+            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.wanted + ["ring"] * self.ring + ["listen"]}
             ready = dict(hello, type="ready")
             label = "text v1 | active transcripts to Core"
         else:
@@ -194,14 +215,15 @@ class Link:
                     await asyncio.wait_for(ws.send(json.dumps(hello)), 1)
                     raw = await asyncio.wait_for(ws.recv(), 3)
                     reply = json.loads(raw) if isinstance(raw, str) else None
-                    if reply == ready:
-                        self.spoken = self.wanted
-                    elif self.wanted and reply == dict(ready, capabilities=[c for c in ready["capabilities"] if c != "tts"]):
-                        self.spoken = False
-                    else:
+                    got = reply.get("capabilities") if isinstance(reply, dict) else None
+                    # Core may have no voice, or nobody to listen along.
+                    if not isinstance(got, list) or reply != dict(ready, capabilities=[
+                            c for c in ready["capabilities"] if c in got or self.speech != "gemini" or c not in ("tts", "listen")]):
                         raise ValueError("incompatible ready")
+                    self.spoken = self.wanted and "tts" in got
                     delay, problem = 0.25, None
                     channel = Channel()
+                    channel.listens = "listen" in got
                     self.channel = channel
                     print(f"Core ready | {label}", flush=True)
                     self.started.set()

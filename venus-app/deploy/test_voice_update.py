@@ -1,10 +1,10 @@
 """Install, update and roll back Voice in a temporary home. No network, mic or systemd."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -71,6 +71,21 @@ class VoiceUpdate(unittest.TestCase):
         self.assertEqual(((self.root / "current").resolve(), self.restarts[-1]), (first, first))
         v.install(self.root, "venus-v0.1.2")
         self.assertEqual(self.version(), "venus-v0.1.2")
+
+    def test_smart_turn_is_shared_between_versions(self):
+        v.install(self.root, "venus-v0.1.1", self.old)
+        # What get-turn.sh adds, run from the first version.
+        for name in ("../build/turn/venv/bin/python", "voice/models/smart-turn-v3.2-cpu.onnx"):
+            path = self.root / "current" / name if name.startswith("voice") else (self.root / "current").resolve() / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        v.install(self.root, "venus-v0.1.2")
+        voice = (self.root / "current").resolve() / "voice"
+        spec = importlib.util.spec_from_file_location("pause", voice / "pause.py")
+        pause = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pause)
+        self.assertEqual(pause.command()[-1], str(voice / "serve.py"))
+        self.assertTrue((voice / "detect.py").exists() and (voice / "get-turn.sh").exists())
 
     def test_failed_first_install_restores_the_old_service(self):
         self.unit.parent.mkdir(parents=True)

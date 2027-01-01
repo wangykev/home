@@ -9,7 +9,7 @@ unless it says to stop.
 
 | Test | Question | Needs |
 | --- | --- | --- |
-| 1. Eve | Can the Pi speak with the free voice without gaps? | Pi |
+| 1. Eve (done) | Can the Pi speak with the free voice without gaps? | Pi |
 | 2. Board and lights | Does Core control the real ones? | Pi, Home Assistant, board, a light |
 | 3. Hey Venus | Does a spoken request get a spoken answer? | Test 2, ReSpeaker, speaker |
 | 4. Always listening | Does it keep working for hours and after a reboot? | Test 3 |
@@ -46,33 +46,35 @@ Save each key alone in a file on the Pi, then run `chmod 600 ~/.venus/*`.
 | `~/.venus/elevenlabs.key` | ElevenLabs key with only Text to Speech access |
 | `~/.venus/home.key` | Home Assistant access token, made in test 2 |
 
-**Privacy.** What you ask goes to Google as text, and answers go to ElevenLabs. In
-test 5, Google also gets the sound. Google's free tier may use both and have people
+**Privacy.** What you ask goes to Google as sound, from "Hey Venus" until you have
+finished, and as text. `VENUS_EARS=whisper` before `./venus-core` keeps the sound on the Pi,
+except in test 5. Google's free tier may use both and have people
 review them. Tell anyone nearby and don't say anything private.
 
 ## 1. Eve's speed
 
 Eve is a free voice from [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) that
-could replace ElevenLabs. This needs no keys, mic or speaker. It downloads about
-250 MB and needs about 1 GB of free memory.
+replaces ElevenLabs on the Pi. This needs no keys, mic or speaker, but a 400 MB download and 1 GB of
+free memory.
+
+**Done on December 31.** Eve paused for about a second in the middle of answers when she
+used two or more processor threads, even on an idle Pi. With one thread there were no
+pauses, idle or busy, so Venus now uses `smaller` with one thread. `smaller` is the full
+model in a compressed form. The steps are here in case it needs repeating.
 
 ```sh
 scp voice/speak/pi-speed.sh my-pi:
 ssh my-pi bash pi-speed.sh
-ssh my-pi bash pi-speed.sh
-scp my-pi:venus-voice-test/normal.wav my-pi:venus-voice-test/smaller.wav /tmp/
-afplay /tmp/normal.wav
-afplay /tmp/smaller.wav
 ```
 
-The second run shows whether the numbers stay the same. Judge speed by the numbers,
-because the files play smoothly even if the Pi was too slow.
+It takes a few minutes and tests each version with the Pi idle, then with two cores
+kept busy. Send back everything it prints, and say whether Venus was running.
 
-| Playing speed | Likely plan |
+| You see | Good |
 | --- | --- |
-| 1.5x or more, with the longest gap near 0 | Run Eve on the Pi |
-| 1x to 1.5x | Might stutter when the Pi is busy. Test further |
-| Below 1x | Run Eve on another computer |
+| `longest gap` | 0.00 s, idle and busy |
+| `first sound` | Under 0.3 s, with little between the two numbers |
+| `playing speed` | 2x or more when busy |
 
 If it says `Pocket TTS didn't start`, look at `venus-voice-test/server.log` on the Pi.
 Clean up with `ssh my-pi rm -r venus-voice-test pi-speed.sh`.
@@ -103,15 +105,18 @@ It makes a new `gemini.*` folder and checks itself with the mic off. Note the
 
 ### Start Core
 
-On the Pi, in that folder. Leave out the ElevenLabs line if you have no key, and
-change the Home Assistant address if it runs elsewhere.
+On the Pi, in that folder. The first line downloads Eve, about 450 MB. Change the Home
+Assistant address if it runs elsewhere. Jessica from ElevenLabs speaks, and Eve
+takes over if she can't.
 
 ```sh
+bash voice/get-voice.sh
 mkdir -p data
 (umask 077 && openssl rand -hex 32 > ~/.venus/voice.token)
 export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 export VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key
 export VENUS_ELEVENLABS_KEY_FILE=~/.venus/elevenlabs.key
+export VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"
 export VENUS_HOME_URL=http://127.0.0.1:8123
 export VENUS_HOME_TOKEN_FILE=~/.venus/home.key
 export VENUS_DATA_DIR="$PWD/data"
@@ -150,7 +155,19 @@ It should be plugged into the ReSpeaker. Nothing else may be using the mic.
 .venv/bin/python -B voice/playback.py --chime
 ```
 
-Then open the mic for a minute at a time.
+Both should sound clean. The player now starts after 0.12 seconds of sound instead of
+half a second, so listen for clicks or a stutter at the start.
+
+Set up Smart Turn once. Venus then listens to how you sound and what you've said. 0.4
+seconds of quiet is enough when you sound finished. "Turn on the kitchen lights" needs 0.8
+at most, and "set a timer for…" gets 2 to 3 seconds.
+
+```sh
+bash voice/get-turn.sh
+```
+
+Then open the mic for a minute at a time. If it says `Smart Turn isn't installed` or
+`Capture interrupted`, note that.
 
 ```sh
 export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
@@ -159,13 +176,43 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 
 | | Say or do | Expect |
 | --- | --- | --- |
-| a | Hey Venus, what's the capital of France? | A spoken answer. The ring goes blue, purple, then green |
+| a | Hey Venus, what's the capital of France? | A spoken answer in Jessica's voice, or Eve's if she can't. The ring goes blue, purple, then green |
 | b | Hey Venus, turn on the bedroom light | The light turns on |
 | c | Hey Venus, put dinner at seven on the board | It's on the flaps and Venus stays silent |
 | d | Hey Venus, set a timer for twenty seconds | It chimes when done. "Hey Venus, stop" ends the chime |
 | e | Talk normally after an answer, without "Hey Venus" | Venus ignores you |
 | f | Say "Hey Venus" ten times from across the room | Count how many it hears |
-| g | Hey Venus, turn on the… *(wait a second)* …bedroom light | **It should cut you off.** Live Voice still ends a request after 700 ms of quiet. Test 5 is about fixing this |
+| g | Hey Venus, turn on the… *(wait a second)* …bedroom light. Then five more requests with a pause in the middle | The light turns on. **Count the cut-offs, and note the words before each one** |
+| h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. No first word is cut off. **Note each `first word … ms after you stopped talking`** |
+
+Each request should print `HEARD LIVE`, which means Gemini heard it. **Count any that say
+`couldn't listen, so Whisper does`.** Then try some with a TV or music on, as Gemini should
+do much better there than Whisper.
+
+Carrying on after Venus has started thinking only works in the virtual home so far.
+
+### How long it takes
+
+With Core still running, sum up every question you just asked. Venus saved the times,
+but not your words.
+
+```sh
+PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --report data/latency.jsonl
+```
+
+Then run the benchmark. Each takes about five minutes, asks ten questions twice without the
+mic or speaker, and uses about 30 Gemini requests. Stop Voice first, leave Core running,
+and don't use the Pi meanwhile. It needs Smart Turn from above.
+
+```sh
+export VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key
+PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --save pi.jsonl
+PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --ears whisper --save pi-whisper.jsonl
+```
+
+The first run listens with Gemini and the second with Whisper. Send Kevin everything they print, `pi.jsonl`,
+`pi-whisper.jsonl` and `data/latency.jsonl`. The same numbers from a PC are in
+[latency.md](latency.md).
 
 ### Talking over music
 
@@ -289,7 +336,11 @@ Merging publishes a release. The Pi changes only when you update it. This needs 
 
    ```sh
    python3 voice_update.py --from /mnt/data/venus-dev/speech-bench.XXXXXXXX/gemini.XXXXXXXX
+   bash ~/venus-voice/current/voice/get-turn.sh
+   systemctl --user restart venus-listen
    ```
+
+   The last two lines set up Smart Turn. Updates keep it.
 
 | | Do | Expect |
 | --- | --- | --- |
@@ -319,9 +370,13 @@ personal you said. Send full terminal output to Kevin privately.
 
 | Test | Result | Notes |
 | --- | --- | --- |
-| 1. First run: speed, first sound, longest gap, memory | | |
-| 1. Second run | | |
-| 1. Which sounds better, normal or smaller? | | |
+| 1. December 31, normal | 1.09x and 1.08x, gap 0.07 s | Pi 5, 4 GB. First sound 0.34 and 0.30 s |
+| 1. December 31, smaller | 2.18x and 2.21x, gap 1.13 and 0.87 s | First sound 0.29 and 0.26 s. Sounds the same as normal |
+| 1. Smaller, every core | 2.14x idle, 1.71x busy, gaps 0.92 and 0.02 s | First sound 0.16–0.51 s |
+| 1. **Smaller, 1 thread** | **2.42x idle and busy, no gaps** | First sound 0.32–0.67 s. Venus uses this |
+| 1. Smaller, 2 threads | 2.15x idle, 2.06x busy, gaps 1.39 and 0.50 s | First sound 0.18–0.40 s |
+| 1. Normal, 1 thread | 1.24x idle and busy, no gaps | First sound 0.28–0.52 s |
+| 1. 18m, 1 thread | 7.54x idle, 7.69x busy, no gaps | First sound 0.05–0.10 s |
 | 2a Message on the board | | |
 | 2b Take that down | | |
 | 2c Weather | | |
@@ -337,7 +392,12 @@ personal you said. Send full terminal output to Kevin privately.
 | 3d Timer chime | | |
 | 3e Ignores other talk | | |
 | 3f Wakes out of 10 | | |
-| 3g Pause cuts you off | | |
+| 3g Pauses: cut off out of 6, and after which words | | |
+| 3h Long answers: ms after you stopped talking, and any gaps | | |
+| 3. Benchmark: average and slowest, new and old | | |
+| 3. Whisper step on the Pi, average | | |
+| 3. Any `Capture interrupted` | | |
+| 3. Talking over music | | |
 | 4a Core restart | | |
 | 4b Hours on, and false wakes | | |
 | 4c Reboot | | |
