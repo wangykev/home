@@ -117,8 +117,8 @@ def test_worker_reconnects_with_new_handshake_and_no_replay(monkeypatch):
 def test_always_on_link_waits_for_core_and_its_voice(monkeypatch, capsys):
     monkeypatch.setattr(wire, "credentials", lambda: ("ws://127.0.0.1:18100/ws/voice", "a"*64))
     link = wire.Link("gemini", spoken=True, keep=True)
-    # Core is away twice, then has no speech key, then restarts with one.
-    replies = [None, None, ["text"], ["text", "tts"]]
+    # Core is away twice, then has no keys, then restarts with them.
+    replies = [None, None, ["text"], ["text", "tts", "listen"]]
     hellos, spoken = [], []
 
     class Socket:
@@ -140,6 +140,7 @@ def test_always_on_link_waits_for_core_and_its_voice(monkeypatch, capsys):
             if link.channel is None:
                 return json.dumps({"type": "ready", "version": 1, "capabilities": self.capabilities})
             spoken.append(link.spoken)
+            assert link.channel.listens == link.spoken
             if replies:
                 raise ConnectionError
             link.stop.set()
@@ -148,7 +149,7 @@ def test_always_on_link_waits_for_core_and_its_voice(monkeypatch, capsys):
     monkeypatch.setattr(wire, "LocalSocket", lambda *a, **kw: Socket())
     monkeypatch.setattr(wire.random, "uniform", lambda *_: 0)
     asyncio.run(asyncio.wait_for(link.run(), 2))
-    assert hellos == [["text", "tts"]] * 2 and spoken == [False, True]
+    assert hellos == [["text", "tts", "listen"]] * 2 and spoken == [False, True]
     assert capsys.readouterr().out.count("ConnectionRefusedError") == 1
 
 

@@ -46,8 +46,9 @@ Save each key alone in a file on the Pi, then run `chmod 600 ~/.venus/*`.
 | `~/.venus/elevenlabs.key` | ElevenLabs key with only Text to Speech access |
 | `~/.venus/home.key` | Home Assistant access token, made in test 2 |
 
-**Privacy.** What you ask goes to Google as text. In
-test 5, Google also gets the sound. Google's free tier may use both and have people
+**Privacy.** What you ask goes to Google as sound, from "Hey Venus" until you have
+finished, and as text. `VENUS_EARS=whisper` before `./venus-core` keeps the sound on the Pi,
+except in test 5. Google's free tier may use both and have people
 review them. Tell anyone nearby and don't say anything private.
 
 ## 1. Eve's speed
@@ -105,7 +106,8 @@ It makes a new `gemini.*` folder and checks itself with the mic off. Note the
 ### Start Core
 
 On the Pi, in that folder. The first line downloads Eve, about 450 MB. Change the Home
-Assistant address if it runs elsewhere. ElevenLabs is only used if Eve isn't there.
+Assistant address if it runs elsewhere. Jessica from ElevenLabs speaks, and Eve
+takes over if she can't.
 
 ```sh
 bash voice/get-voice.sh
@@ -174,7 +176,7 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 
 | | Say or do | Expect |
 | --- | --- | --- |
-| a | Hey Venus, what's the capital of France? | A spoken answer in Eve's voice. The ring goes blue, purple, then green |
+| a | Hey Venus, what's the capital of France? | A spoken answer in Jessica's voice, or Eve's if she can't. The ring goes blue, purple, then green |
 | b | Hey Venus, turn on the bedroom light | The light turns on |
 | c | Hey Venus, put dinner at seven on the board | It's on the flaps and Venus stays silent |
 | d | Hey Venus, set a timer for twenty seconds | It chimes when done. "Hey Venus, stop" ends the chime |
@@ -182,6 +184,10 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 | f | Say "Hey Venus" ten times from across the room | Count how many it hears |
 | g | Hey Venus, turn on the… *(wait a second)* …bedroom light. Then five more requests with a pause in the middle | The light turns on. **Count the cut-offs, and note the words before each one** |
 | h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. No first word is cut off. **Note each `first word … ms after you stopped talking`** |
+
+Each request should print `HEARD LIVE`, which means Gemini heard it. **Count any that say
+`couldn't listen, so Whisper does`.** Then try some with a TV or music on, as Gemini should
+do much better there than Whisper.
 
 Carrying on after Venus has started thinking only works in the virtual home so far.
 
@@ -194,18 +200,18 @@ but not your words.
 PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --report data/latency.jsonl
 ```
 
-Then run the benchmark. It takes about five minutes, asks ten questions twice without the
+Then run the benchmark. Each takes about five minutes, asks ten questions twice without the
 mic or speaker, and uses about 30 Gemini requests. Stop Voice first, leave Core running,
 and don't use the Pi meanwhile. It needs Smart Turn from above.
 
 ```sh
 export VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key
 PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --save pi.jsonl
-PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --timer --mic-block 125 --save pi-before.jsonl
+PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --ears whisper --save pi-whisper.jsonl
 ```
 
-The second run is the old way, to compare. Send Kevin everything they print, `pi.jsonl`,
-`pi-before.jsonl` and `data/latency.jsonl`. The same numbers from a PC are in
+The first run listens with Gemini and the second with Whisper. Send Kevin everything they print, `pi.jsonl`,
+`pi-whisper.jsonl` and `data/latency.jsonl`. The same numbers from a PC are in
 [latency.md](latency.md).
 
 ### Talking over music

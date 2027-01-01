@@ -54,8 +54,7 @@ go run . --virtual
 Open <http://127.0.0.1:18100/> in Chrome or Edge and press **Start talking**.
 Every sentence is a request until you press **Stop listening**, without
 “Hey Venus”. You can stop to think in the middle of one.
-Venus doesn't listen while it thinks or talks. Press Esc to skip
-an answer.
+Venus doesn't listen while it talks. Press Esc to skip an answer.
 
 - [Which words use the board](#split-flap-board) is the same as at home.
 - Lights that can change color take white, red, orange, yellow, green, blue,
@@ -89,25 +88,26 @@ an answer.
 - “Remind me at 9:30 to call mom”, “remind me in 20 minutes” and “wake me up at 7” set
   [reminders and alarms](#reminders-and-plans). “Show the weather at 10” and “turn off
   the lights at 11” wait for their time.
-- Whisper turns speech into text on this computer. It needs `whisper-cli` on
-  the PATH (`scoop install whisper-cpp` on Windows, `brew install whisper-cpp`
-  on a Mac). `VENUS_WHISPER_MODEL` picks another model. Without Whisper,
-  recordings go to Gemini and each one uses a request from its daily limit.
-- With a Gemini key, Gemini's live transcription hears the words while you talk instead,
-  which works far better in noise. `VENUS_EARS=deepgram` uses Deepgram's Flux, with
+- With a Gemini key, Gemini's live transcription hears the words while you talk,
+  which works far better in noise. [It's also faster](docs/latency.md#the-virtual-home-gemini-listens)
+  than Whisper. [The Pi](#update-voice-from-a-release) listens the same way.
+  `VENUS_EARS=deepgram` uses Deepgram's Flux, with
   `deepgram.key` in `~/.venus`. From when somebody starts talking until Venus has answered,
   the sound goes to that service. Google's free tier may use it to improve its products.
   Venus decides itself when you have finished, as below, and uses
   [Silero](voice/turn/README.md) to hear you over a fan, music or a TV. If the service
   fails, Whisper takes over. `VENUS_EARS=whisper` uses Whisper alone, so no sound is sent.
+- Whisper turns speech into text on this computer, as the backup or without a Gemini key.
+  It needs `whisper-cli` on the PATH (`scoop install whisper-cpp` on Windows,
+  `brew install whisper-cpp` on a Mac). `VENUS_WHISPER_MODEL` picks another model.
 - You can correct yourself: “set a timer for ten, no, fifteen minutes”. A changed number
   is put right at once. Gemini works out the rest.
 - Keys come from `gemini.key`, `gemini2.key`, `gemini-search.key`, `elevenlabs.key` and
   `elevenlabs2.key` in `~/.venus`, unless the variables below are set. Setting
   one to nothing turns it off. Without Gemini, only device and simple board commands work.
 - [Smart Turn](voice/turn/README.md) hears whether a sentence sounds finished.
-  Then 0.4 seconds of silence ends it, otherwise 2 to 3 seconds. Words that need
-  more after them, such as “set a timer for”, also make Venus wait. With live listening,
+  Then 0.45 seconds of silence ends it, otherwise 2 seconds. Words that need
+  more after them, such as “set a timer for”, get up to 4 seconds. With live listening,
   “what's a good recipe” and the like wait 1.6 seconds, because a detail often follows. A command that is
   already complete, such as “turn on the kitchen lights”, needs only 0.8 seconds however
   it sounded, and a complete question 1.2 if it might be over. Talking again
@@ -126,11 +126,13 @@ an answer.
 - To test both, open the page with `/?turns` at the end. It shows each decision and doesn't
   answer. **Play** lets you hear what it heard. **Save results** downloads them with your
   recordings. Keep that file out of Git.
-- Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
+- With an ElevenLabs key, Jessica speaks, which uses credits, and the voice below is
+  [her backup](#spoken-answers). `VENUS_SPEECH=local` uses only that one, and
+  `VENUS_SPEECH=elevenlabs` only Jessica.
+- The other voice is [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
   a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
   of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is
-  downloaded the first time. `VENUS_SPEECH=elevenlabs` uses ElevenLabs instead, and
-  `VENUS_SPEECH=both` makes this voice [the backup](#spoken-answers).
+  downloaded the first time.
   With neither, the browser's own voice reads answers. The model and voices are
   by Kyutai, licensed CC BY 4.0. Voices from other sets can have other licenses.
 - The room resets when Core stops. Welcoming guests at the door is a Home
@@ -841,20 +843,25 @@ ID to change voices. Core plays it 11% faster than ElevenLabs makes it, at the s
 pitch. `VENUS_ELEVENLABS_SPEED` changes that, from `1` (its own speed) to `1.5`. Without
 a key, credit or a working speaker, answers still appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
 
-With `--venus`, Eve speaks. She is a free voice that runs on the Pi, so answers stay on
-it. Run `bash voice/get-voice.sh` in the Pi folder once, which downloads about 450 MB, and
+With `--venus`, Jessica speaks and Eve takes over when she can't. Eve is a free voice
+that runs on the Pi. Run `bash voice/get-voice.sh` in the Pi folder once, which downloads about 450 MB, and
 start Core with `VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"`. She gets the first phrase by
 itself, so she starts sooner, and makes the rest while she talks (`core/pieces.go`). Core
 also uses a slightly shortened copy of her voice, which wastes less time on silence
 (`core/quickvoice.go`). She plays 8% faster than she's made, which `VENUS_LOCAL_SPEED`
 changes, from `1` to `1.5`.
 
-`VENUS_SPEECH=elevenlabs` uses only ElevenLabs. With `VENUS_SPEECH=both`, Core connects to
-ElevenLabs as soon as you stop talking and both voices make every answer. If ElevenLabs
-fails or isn't heard within 0.21 seconds, Eve says all of it, or whichever of them is ready
-first. Core's log says when Eve answered (`core/backup.go`).
+Core connects to ElevenLabs as soon as you stop talking and both voices make every answer.
+If Jessica fails or isn't heard within 0.21 seconds, Eve says all of it, or whichever of them
+is ready first. Jessica is still asked for every answer, so she returns when the Wi-Fi or
+credits do. When ElevenLabs itself says three times in a row that her voice is gone, Core
+stops asking and only Eve speaks until Core restarts. Core's log says when Eve answered
+(`core/backup.go`).
+`VENUS_SPEECH=local` uses only Eve, so answers stay on the Pi, and `VENUS_SPEECH=elevenlabs`
+uses only Jessica.
 
 ElevenLabs' docs say its default voices, including Jessica, expire on December 31, 2026.
+She still worked on January 1, 2027. When she stops, Eve takes over by herself.
 Free accounts can't use the Infinity voices that replace them through the API.
 
 #### Ask the running Core
@@ -961,7 +968,13 @@ systemctl --user restart venus-listen
 It hears whether you've finished, with the same rules as the [virtual home](#virtual-home).
 0.4 seconds of quiet ends a request that sounds finished, and one that needs more words
 gets up to 3. Without Smart Turn, or if it's slow, 0.7 seconds always ends it.
-Whisper reads each pause early, and starts over if you go on.
+
+With a Gemini key, Voice sends the sound of each request to Core while you speak, and
+Core passes it to Gemini's live transcription, as in the virtual home. It starts after
+"Hey Venus" or when somebody talks in the follow-up window, and ends with the request.
+**Google's free tier may use that sound to improve its products.** To keep it on the Pi,
+set `VENUS_EARS=whisper` for Core. Whisper also takes over when Gemini can't listen. It
+reads each pause early, and starts over if you go on.
 [How long each step takes](docs/latency.md) is measured.
 
 After that, update Core, then run

@@ -244,6 +244,7 @@ func panelFromEnv() *panel {
 	c.password, c.broken = password, !ok
 	c.respond = geminiFromEnv()
 	c.lookups = liveFromEnv()
+	c.hears = earsForVoice()
 	p := newPanel(c)
 	if p.home != nil {
 		go p.home.watch()

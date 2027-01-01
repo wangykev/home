@@ -56,8 +56,8 @@ PAUSES = (
 )
 # Each step starts where the one before it ends, so a question's steps add up to its wait.
 STEPS = (
-    ("pause", "Silence after your last word, until Whisper starts"),
-    ("whisper", "Whisper turns the question into text, and Voice is sure you've finished"),
+    ("pause", "Silence after your last word, until Whisper starts, or Gemini has the words and you've finished"),
+    ("whisper", "Whisper turns the question into text, and Voice is sure you've finished (Gemini: done already)"),
     ("to_core", "Voice notices the text and sends it to Core"),
     ("before_gemini", "Core checks for things it can do itself"),
     ("connect", "Gemini: open the connection and send the question"),
@@ -98,6 +98,7 @@ def steps(record):
              at("eve 1 first sound"), at("eve 1 first word"), voice["sound"], voice["playing"], voice["word"]]
     out = {name: b - a for (name, _), a, b in zip(STEPS, marks, marks[1:])}
     out["total"] = voice["word"] - spoke
+    out["live"] = "live" in voice
     out["gap"] = voice.get("gap", 0)
     out["asked_gemini"] = "gemini 1 asked" in core
     names = [s["step"] for s in record["core"] if s["step"].startswith("gemini")]
@@ -166,6 +167,7 @@ def report(records):
             out += [f"### {title}: {len(some)} questions, in seconds", "", table(some), "",
                     f"Answers with a gap in the sound: {len(gaps)} of {len(some)}"
                     + (f", the longest {max(gaps) / 1000:.2f} s." if gaps else ".")
+                    + f" Heard live by Gemini: {sum(r['live'] for r in some)}."
                     + (f" New connections to Gemini: {sum(r['new_connection'] for r in some)}."
                        f" Too slow, so a backup was asked too: {sum(r['backup'] for r in some)}."
                        f" Needed a second round: {sum(r['again'] for r in some)}."
@@ -233,13 +235,13 @@ def say(text):
 
 
 @contextmanager
-def core(program, speech, saved):
+def core(program, speech, saved, ears="whisper"):
     token = secrets.token_hex(32)
     os.environ |= {"VENUS_VOICE_TOKEN": token, "VENUS_CORE_WS": f"ws://127.0.0.1:{PORT}/ws/voice"}
     # Nothing real: no saved timers, other devices, or Home Assistant.
     real = ("VENUS_DATA_DIR", "STATE_DIRECTORY", "VENUS_WEB_ADDR", "VENUS_HOME_URL", "VENUS_HOME_TOKEN_FILE", "VENUS_LOCAL_VOICE")
     env = {k: v for k, v in os.environ.items() if k not in real} | {"VENUS_LISTEN_ADDR": f"127.0.0.1:{PORT}", "VENUS_LOCAL_SPEECH_DIR": str(speech),
-                        "VENUS_SPEECH": "local", "VENUS_LATENCY_FILE": str(saved)}
+                        "VENUS_SPEECH": "local", "VENUS_EARS": ears, "VENUS_LATENCY_FILE": str(saved)}
     with subprocess.Popen([str(program.resolve()), "--demo"], env=env, stderr=subprocess.DEVNULL) as child:
         try:
             for url in (f"http://127.0.0.1:{PORT}/health", EVE + "/health"):
@@ -294,13 +296,17 @@ def run(args, saved):
     ear = None if args.timer else pause.judge()
     if ear is None and not args.timer:
         raise RuntimeError("Run voice/get-turn.sh first, or add --timer")
-    with (closing(ear) if ear else nullcontext(), core(args.core, args.speech, saved), ThreadPoolExecutor(1) as pool, resident() as whisper,
+    with (closing(ear) if ear else nullcontext(), core(args.core, args.speech, saved, args.ears), ThreadPoolExecutor(1) as pool, resident() as whisper,
           connected("gemini", spoken=True) as link):
         say(QUESTIONS[0])  # Loads her.
         clips, speeds = zip(*map(say, QUESTIONS))
         hands = HandsFree(lambda pcm: pool.submit(recognize, whisper, pcm, "medium", 4, alarm=False),
                           link.channel, Player, patience=70)
-        session = Conversation(config, Wake(), hands.submit, lambda *_: None, judge=ear, guess=hands.guess)
+        if args.ears == "google":
+            if not link.channel.listens:
+                raise RuntimeError("Core can't listen with Gemini. Check the key.")
+            hands.listen(ear)
+        session = Conversation(config, Wake(), hands.submit, lambda *_: None, judge=ear, guess=hands.guess, live=hands.live)
         ask(session, hands, clips[0], args.mic_block)  # Loads everything. Not counted.
         spoke = {}
         for _ in range(args.rounds):
@@ -317,16 +323,21 @@ def run(args, saved):
                 print(f"Couldn't split: {phrase}", flush=True)
                 continue
             turns = []
+            if hands.live:
+                hands.live.said = lambda *turn: turns.append(turn)
             session = Conversation(config, Wake(), lambda *turn: turns.append(turn), lambda *_: None, judge=ear,
-                                   guess=HandsFree(hands.decode, link.channel).guess)
+                                   guess=HandsFree(hands.decode, link.channel).guess, live=hands.live)
             cuts.append({"pause": phrase, "cut_short": cut_short(sides, session, turns, args.mic_block)})
+            session.cancel("done")
+        if hands.live:
+            hands.live.close()
     records = [r for r in read(saved) if (r.get("voice") or {}).get("began") in spoke]
     for r in records:
         r["voice"]["spoke"] = spoke[r["voice"]["began"]]
     if len(records) != args.rounds * len(clips):
         print(f"Only {len(records)} of {args.rounds * len(clips)} questions were timed.", file=sys.stderr)
     about = {"date": strftime("%Y-%m-%d"), "machine": platform.machine(), "mic_block_ms": args.mic_block,
-             "ending": "Smart Turn" if ear else "A 0.7 s silence",
+             "ending": "Smart Turn" if ear else "A 0.7 s silence", "ears": args.ears,
              "eve_speed": round(mean(speeds), 2)}
     return [{"about": about}, *records, *cuts]
 
@@ -338,12 +349,15 @@ def main():
     parser.add_argument("--speech", type=Path, default=Path("build/speech"), help="the folder get-voice.sh made")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--mic-block", type=int, default=PERIOD_MS, help="ms of sound the mic delivers at a time")
-    parser.add_argument("--timer", action="store_true", help="end questions by the silence timer alone")
+    parser.add_argument("--timer", action="store_true", help="end questions by the silence timer alone. Needs --ears whisper")
+    parser.add_argument("--ears", choices=("google", "whisper"), default="google", help="who turns the sound into words")
     parser.add_argument("--save", type=Path, help="keep every timing here")
     args = parser.parse_args()
     if args.report:
         print(report(read(args.report)))
         return
+    if args.timer and args.ears != "whisper":
+        parser.error("--timer needs --ears whisper")
     for path in (args.core, args.speech):
         if not path.exists():
             parser.error(f"There is no {path}")

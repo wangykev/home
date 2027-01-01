@@ -1,11 +1,12 @@
 """Keep capture running while one completed turn goes to the local Whisper process."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import sys
 from time import monotonic, time
 from uuid import uuid4
 
+from live import live
 from playback import Heard
 
 from .tune import recognize, resident
@@ -68,6 +69,10 @@ class HandsFree:
         self.transcripts = 0
         self.times = {}  # Milliseconds since the last request ended. Core saves them.
         self.heard = Heard()
+        self.live = None  # Sends each request's sound to Core, if it wants it.
+
+    def listen(self, judge):
+        self.live = live(lambda: self.chat, judge, self.said)
 
     def mark(self, name, at=None):
         self.times[name] = round(1000 * ((monotonic() if at is None else at) - self.stopped), 1)
@@ -106,6 +111,16 @@ class HandsFree:
         self.pending = self.start(pcm) if early is None or getattr(early, "dropped", False) else early
         if self.chat:
             self.chat.send(turn, "heard")  # Core gets its voice ready meanwhile.
+
+    def said(self, turn, text):
+        """Core heard the request itself. Whisper isn't needed."""
+        self.turn = turn
+        self.stopped = monotonic()
+        self.times = {"began": round(1000 * time(), 1), "live": 1}
+        self.heard = Heard()
+        self.pending = Future()
+        self.pending.set_result((text, 0, 0, 0))
+        self.pending.began = self.pending.ended = self.stopped
 
     def online(self, session):
         """Follow the current connection. A change drops the turn, never replays it."""
@@ -187,7 +202,8 @@ class HandsFree:
             session.cancel("no text recognized")
             return
         self.transcripts += 1
-        print(f"       WHISPER    {delay:.0f} ms" + f"  ·  {text}" * self.words, flush=True)
+        who = "HEARD LIVE" if "live" in self.times else f"WHISPER    {delay:.0f} ms"
+        print(f"       {who}" + f"  ·  {text}" * self.words, flush=True)
         if self.chat is None:
             session.finish_turn()
             return
@@ -317,5 +333,7 @@ def local_whisper(*, chat=False, speaker=None, patience=18, always=False, ring=F
         try:
             yield whisper
         finally:
+            if whisper.live:
+                whisper.live.close()
             whisper.quiet()
             whisper.hush()

@@ -32,13 +32,13 @@ def patience(score, words=None):
     return wait or (3000 if score < UNFINISHED else 2000)
 
 
-def command():
+def command(program="serve.py", model="smart-turn-v3.2-cpu.onnx"):
     """None when it isn't installed. A release has these files beside this one."""
     for folder in (HERE / "turn", HERE):
         for build in (HERE.parent / "build", HERE.parent.parent / "build"):
             python = build / "turn/venv/bin/python"
-            if python.exists() and (folder / "serve.py").exists() and (folder / "models/smart-turn-v3.2-cpu.onnx").exists():
-                return [str(python), "-B", str(folder / "serve.py")]
+            if python.exists() and (folder / program).exists() and (folder / "models" / model).exists():
+                return [str(python), "-B", str(folder / program)]
     return None
 
 

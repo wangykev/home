@@ -23,13 +23,15 @@ from wake import Detector, load_model
 class Conversation:
     """Advance on captured audio time. Only a matching reply can open follow-up."""
 
-    def __init__(self, config, detector, on_audio, notify, link=None, *, judge=None, guess=None):
+    def __init__(self, config, detector, on_audio, notify, link=None, *, judge=None, guess=None, live=None):
         self.config = config
         self.detector = detector
         self.on_audio = on_audio
         self.notify = notify
         self.judge = judge  # Hears whether a pause ends the request. None leaves it to the timer.
         self.guess = guess  # Gets the request so far at a pause, and None if it goes on.
+        self.live = live  # Lets Core hear the request as it is spoken. None leaves it to Whisper.
+        self.living = False  # It is hearing this one.
         self.draft = None  # What its words say about the pause, once they are ready.
         self.score = None  # How finished this pause sounds, from 0 to 1.
         self.worded = False  # The words have had their say.
@@ -59,6 +61,9 @@ class Conversation:
     def cancel(self, reason):
         if self.channel and self.turn and not self.acknowledged:
             self.channel.send(self.turn, "cancel", reason=reason)
+        if self.living:
+            self.living = False
+            self.live.stop()
         self._resumed()
         self.pcm.clear()
         self.buffer.reset()
@@ -98,6 +103,31 @@ class Conversation:
         elif self.draft.done():
             self.worded = True
             activity.timeout = pause.patience(self.score, self.draft.result())
+
+    def _listening(self, frame):
+        """Core decides when the request is over. Returns whether it still listens."""
+        self.live.feed(frame)
+        quiet = self.speech.activity.quiet_ms
+        reply = self.live.step(self.pcm, quiet)
+        if reply is None:
+            return True
+        self.living = False
+        if reply is False:
+            print("       CORE       couldn't listen, so Whisper does", flush=True)
+            self.speech.activity.timeout = self.speech.timeout  # The timer ends it, maybe at once.
+            return False
+        if not reply["text"]:
+            self.cancel("nothing was said")
+            return True
+        ago = reply.get("ago")
+        self.paused = ago if type(ago) is int and 0 <= ago <= 20000 else quiet
+        self.pcm.clear()
+        self.buffer.reset()
+        self.speech = None
+        self.completed += 1
+        self._enter("THINKING", "speech ended")
+        self.live.said(self.turn, reply["text"])
+        return True
 
     def gap(self):
         self.cancel("capture gap")
@@ -195,8 +225,17 @@ class Conversation:
             size = min(onset + self.pre_roll, self.limit) * WINDOW.size
             self.pcm.extend(self.buffer.snapshot()[-size:])
             self._enter("CAPTURING", "follow-up" if follow else "wake word")
+            if self.live:
+                self.living = self.live.begin(self.turn, self.pcm)
+                if self.living:
+                    self.speech.activity.timeout = inf
         else:
             self.pcm.extend(frame)
+            if self.living and self._listening(frame):
+                # Core ends a request at 20 s by itself. Then this is only for when it didn't.
+                if self.living and len(self.pcm) >= (self.limit + 3 * FRAMES_PER_SECOND) * WINDOW.size:
+                    self.cancel("capture limit")
+                return
             if activity == "PAUSE":
                 self._pause()
             elif activity == "SPEECH":
@@ -240,11 +279,11 @@ def run(config, detector, seconds, show=None, link=None, whisper=None, judge=Non
         print(f"       END        {len(pcm) // WINDOW.size * WINDOW_MS} ms discarded", flush=True)
 
     session = Conversation(config, detector, whisper.submit if whisper else discard, notify, link,
-                           judge=judge, guess=whisper.guess if whisper else None)
+                           judge=judge, guess=whisper.guess if whisper else None, live=whisper.live if whisper else None)
     mode = "active speech to Core" if link else "RAM only"
     output = "local Whisper · terminal text only" if whisper else "silent mock reply"
     if whisper and (whisper.chat or whisper.link):
-        mode, output = "local audio", "completed transcripts to Core · " + (
+        mode, output = "audio to Core after the wake word" if whisper.live else "local audio", "completed transcripts to Core · " + (
             "spoken replies" if whisper.play else "terminal replies")
     length = "until stopped" if seconds == inf else f"for {seconds}s"
     print(f"Starting mic {length} | {mode} | {output} | Ctrl+C to stop")
@@ -347,6 +386,8 @@ def main():
             ear = None if args.core or args.silence_ms is not None else pause.judge()
             with (closing(ear) if ear else nullcontext(), recognition as whisper,
                   connection as link, lights as show):
+                if args.silence_ms is None and whisper and (whisper.chat or whisper.link):
+                    whisper.listen(ear)
                 return run(config, detector, args.seconds, show, link=link, whisper=whisper, judge=ear)
     except KeyboardInterrupt:
         return 130

@@ -24,6 +24,8 @@ func asksHearing(text string) bool {
 // aboutHearing says what is true wherever Core runs.
 func (p *panel) aboutHearing() string {
 	switch {
+	case p.room == nil && p.hears != nil:
+		return "I wait for hey Venus on this device. After that, the sound of your request goes to " + p.hears.name + " to be turned into words, until you have finished. My web page shows when I'm listening."
 	case p.room == nil:
 		return "I can't check the microphone's settings from here. My web page shows when I'm listening."
 	case p.hears != nil && !p.hears.local:

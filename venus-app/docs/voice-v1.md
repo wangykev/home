@@ -155,9 +155,28 @@ the board, devices, timers and live answers. Four things differ from the trial.
 - An answer can take 65 seconds, so Voice waits 70. `answer` holds at most 3000
   bytes, while the audio has all of it.
 
+### Listening live
+
+Voice adds `"listen"` to its capabilities, last, and Core answers with it when a speech
+service can hear requests as they are spoken. Only then does Voice send sound, and only
+after a wake or in the follow-up window.
+
+1. `{"type":"listen","session_id":"…"}` starts a request. Binary messages follow, each 1024
+   bytes of mono S16_LE PCM at 16 kHz (32 ms) and one byte for how likely it is a voice,
+   from 0 to 100. 255 means unknown.
+2. Core can send `{"type":"judge","session_id":"…"}` at a pause. Voice answers
+   `{"type":"sound","session_id":"…","score":0.97}` from Smart Turn, or `-1` without one.
+3. Core ends it with `{"type":"listened","session_id":"…","text":"…","ago":480}`. `ago` is
+   the quiet so far, in ms. Empty `text` means nobody said anything. With a `reason`, Core
+   couldn't listen, and Voice gives all of the sound to Whisper.
+
+Voice then sends `ask` with the text as usual. `{"type":"listen_end","session_id":"…"}` stops
+a request early. Voice sends it when a request is cancelled, or after 6 quiet seconds without
+an answer, when Whisper takes over. A Core from before this closes the connection, so update Core first.
+
 ### Ringing timers
 
-Voice adds `"ring"` to its capabilities, last, to hear about finished timers. The
+Voice adds `"ring"` to its capabilities to hear about finished timers. The
 running Core repeats it in `ready`. The trial Core never does. Core then sends
 `{"type":"ringing","on":true}` when a timer finishes, and `false` when the last
 one is stopped or has rung for two minutes. It sends this only between turns, and
