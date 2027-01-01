@@ -517,10 +517,10 @@ func useKeyFiles(folder string) {
 	}
 }
 
-// virtualVoice prefers the free voice, so trying things out costs no credits.
+// virtualVoice sounds like the real Venus. VENUS_SPEECH=local costs no credits.
 // local means that answers stay on this computer.
 func virtualVoice(folder, choice string, paid speechSynthesizer) (voice speechSynthesizer, local bool) {
-	voice = pickVoice(choice, "local", paid, localSpeech(folder))
+	voice = pickVoice(choice, "both", paid, localSpeech(folder))
 	_, local = voice.(*pocketSpeech)
 	return voice, local
 }

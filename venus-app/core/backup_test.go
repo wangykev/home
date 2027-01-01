@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -80,7 +81,7 @@ func TestBackedSpeech(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
-			audio, err := (&backedSpeech{c.first, c.backup, by}).Synthesize(context.Background(), "Hi.")
+			audio, err := (&backedSpeech{first: c.first, backup: c.backup, by: by}).Synthesize(context.Background(), "Hi.")
 			took := time.Since(start)
 			if err != nil {
 				t.Fatal(err)
@@ -101,16 +102,118 @@ func TestBackedSpeech(t *testing.T) {
 			})
 		})
 	}
-	if _, err := (&backedSpeech{&slowVoice{err: noSpeechCredit}, &slowVoice{err: localVoiceFailed}, by}).Synthesize(context.Background(), "Hi."); !errors.Is(err, noSpeechCredit) {
+	if _, err := (&backedSpeech{first: &slowVoice{err: noSpeechCredit}, backup: &slowVoice{err: localVoiceFailed}, by: by}).Synthesize(context.Background(), "Hi."); !errors.Is(err, noSpeechCredit) {
 		t.Error("both failed", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
 	a, b := &slowVoice{wait: time.Minute}, &slowVoice{wait: time.Minute}
-	if _, err := (&backedSpeech{a, b, by}).Synthesize(ctx, "Hi."); !errors.Is(err, context.Canceled) {
+	if _, err := (&backedSpeech{first: a, backup: b, by: by}).Synthesize(ctx, "Hi."); !errors.Is(err, context.Canceled) {
 		t.Error("stopped", err)
 	}
 	eventually(t, "a voice outlived the answer", func() bool { return a.closed.Load() == 1 && b.closed.Load() == 1 })
+}
+
+func TestBackupTakesOver(t *testing.T) {
+	const by = 50 * time.Millisecond
+	gone := fmt.Errorf("%w (voice_not_found)", voiceGone)
+	jessica, eve := &slowVoice{}, &slowVoice{pcm: toneAt(880, 16000, 8000)}
+	b := &backedSpeech{first: jessica, backup: eve, by: by}
+	say := func(want *slowVoice) {
+		t.Helper()
+		audio, err := b.Synthesize(context.Background(), "Hi.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer audio.Close()
+		if got, _ := io.ReadAll(audio); !bytes.Equal(got, want.pcm) {
+			t.Error("the wrong voice answered")
+		}
+	}
+	// Trouble that can pass never switches for good, however long it lasts.
+	for _, err := range []error{speechFailed, noSpeechCredit, speechDenied} {
+		jessica.err = err
+		for i := 0; i < 2*goneInRow; i++ {
+			say(eve)
+		}
+	}
+	jessica.err, jessica.wait, jessica.pcm = nil, time.Minute, toneAt(440, 16000, 4000)
+	for i := 0; i < 2*goneInRow; i++ {
+		say(eve)
+	}
+	if b.gone.Load() != 0 {
+		t.Error("took trouble for a voice that is gone")
+	}
+	// An answer from the first voice starts the count again.
+	jessica.err, jessica.wait = gone, 0
+	say(eve)
+	say(eve)
+	jessica.err = nil
+	say(jessica)
+	jessica.err = gone
+	for i := 0; i < goneInRow; i++ {
+		say(eve)
+	}
+	asked := jessica.asked.Load()
+	jessica.err = nil
+	say(eve)
+	if !b.switched() || jessica.asked.Load() != asked {
+		t.Error("still asks for a voice that is gone")
+	}
+	eve.err = localVoiceFailed // Then the first voice is better than nothing.
+	say(jessica)
+}
+
+// goneLater takes a while to say that its voice is gone.
+type goneLater struct{ wait time.Duration }
+
+func (v goneLater) Synthesize(context.Context, string) (io.ReadCloser, error) {
+	time.Sleep(v.wait)
+	return nil, voiceGone
+}
+
+func TestSlowReplyThatVoiceIsGone(t *testing.T) {
+	b := &backedSpeech{first: goneLater{60 * time.Millisecond}, backup: &slowVoice{pcm: toneAt(880, 16000, 8000)}, by: 20 * time.Millisecond}
+	for i := int32(1); i <= goneInRow; i++ {
+		audio, err := b.Synthesize(context.Background(), "Hi.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		audio.Close()
+		eventually(t, "missed a slow reply", func() bool { return b.gone.Load() == i })
+	}
+	if !b.switched() {
+		t.Error("didn't switch")
+	}
+}
+
+func TestVoiceGoneReplies(t *testing.T) {
+	for reply, want := range map[string]bool{
+		`{"error":"voice_not_found","message":"A voice with voice_id 'x' was not found."}`:           true,
+		`{"error":"payment_required","message":"Free users cannot use library voices via the API."}`: true,
+		`{"error":"payment_required","message":"Your last payment failed."}`:                         false,
+		`{"error":"invalid_api_key","message":"API key is invalid."}`:                                false,
+		`{"error":"quota_exceeded","message":"No credits left for this voice."}`:                     false,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
+				defer c.Close()
+				c.ReadMessage()
+				c.WriteMessage(websocket.TextMessage, []byte(reply))
+				c.ReadMessage()
+				c.ReadMessage()
+			}
+		}))
+		audio, err := elevenLabs{url: "ws" + strings.TrimPrefix(server.URL, "http"), key: "k", voice: "v"}.Synthesize(context.Background(), "Hi.")
+		if err == nil {
+			_, err = io.ReadAll(audio)
+			audio.Close()
+		}
+		server.Close()
+		if errors.Is(err, voiceGone) != want || !keyRefused(err) {
+			t.Errorf("%s: %v", reply, err)
+		}
+	}
 }
 
 // fakeLine is ElevenLabs with a slow handshake. It counts connections, and the ones
@@ -216,7 +319,7 @@ func TestEarlyConnection(t *testing.T) {
 func TestVoicePreparesEarly(t *testing.T) {
 	l := &fakeLine{}
 	e := l.serve(t, 0)
-	b := &backedSpeech{&rotatingSpeech{keys: []elevenLabs{e, e}}, &slowVoice{err: localVoiceFailed}, time.Second}
+	b := &backedSpeech{first: &rotatingSpeech{keys: []elevenLabs{e, e}}, backup: &slowVoice{err: localVoiceFailed}, by: time.Second}
 	server := httptest.NewServer(coreVoice("secret", newPanel(panelConfig{}), nil, b))
 	defer server.Close()
 	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Authorization": {"Bearer secret"}})

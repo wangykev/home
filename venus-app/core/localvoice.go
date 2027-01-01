@@ -87,7 +87,7 @@ func localSpeech(folder string) *pocketSpeech {
 }
 
 // voiceFromEnv picks what speaks through the Pi's speaker. VENUS_LOCAL_SPEECH_DIR
-// is the folder get-voice.sh made. The local voice is free and stays available.
+// is the folder get-voice.sh made.
 func voiceFromEnv() speechSynthesizer {
 	online := speechFromEnv()
 	folder := os.Getenv("VENUS_LOCAL_SPEECH_DIR")
@@ -98,7 +98,7 @@ func voiceFromEnv() speechSynthesizer {
 	if local == nil {
 		log.Print("VENUS_LOCAL_SPEECH_DIR has no voice in it. Run voice/get-voice.sh. Using ElevenLabs if it has a key.")
 	}
-	v := pickVoice(os.Getenv("VENUS_SPEECH"), "local", online, local)
+	v := pickVoice(os.Getenv("VENUS_SPEECH"), "both", online, local)
 	warmUp(v)
 	return v
 }

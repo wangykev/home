@@ -135,8 +135,13 @@ func TestVirtualVoiceChoice(t *testing.T) {
 	os.MkdirAll(filepath.Join(folder, "pocket-tts-1"), 0o755)
 	os.MkdirAll(filepath.Join(folder, "models"), 0o755)
 	os.WriteFile(filepath.Join(folder, "pocket-tts-1", "pocket-tts.exe"), nil, 0o755)
-	if v, local := virtualVoice(folder, "", eleven); v == eleven || !local {
+	if v, local := virtualVoice(folder, "", eleven); local {
 		t.Errorf("installed = %v", v)
+	} else if b, ok := v.(*backedSpeech); !ok || b.first != eleven {
+		t.Errorf("installed = %v", v)
+	}
+	if v, local := virtualVoice(folder, "local", eleven); v == eleven || !local {
+		t.Errorf("chosen local = %v", v)
 	}
 	if v, local := virtualVoice(folder, "elevenlabs", eleven); v != eleven || local {
 		t.Errorf("chosen = %v", v)

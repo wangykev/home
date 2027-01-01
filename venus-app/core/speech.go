@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +31,9 @@ const jessica = "cgSgspJ2msm6clMCkdW9" // One of the default voices, which free 
 var noSpeechCredit = errors.New("ElevenLabs credits used up")
 var speechDenied = errors.New("ElevenLabs refused the key or voice")
 var speechFailed = errors.New("ElevenLabs unavailable")
+
+// voiceGone is ElevenLabs refusing the voice itself, not the key or credits.
+var voiceGone = fmt.Errorf("%w because the voice is gone", speechDenied)
 
 var voicePattern = regexp.MustCompile("^[a-zA-Z0-9]{1,64}$")
 var reasonPattern = regexp.MustCompile("^[a-z0-9_]{1,64}$")
@@ -332,6 +336,7 @@ func (s *elevenStream) next() {
 		Audio []byte `json:"audio"` // encoding/json decodes the base64.
 		Final bool   `json:"is_final"`
 		Error string `json:"error"`
+		Why   string `json:"message"`
 	}
 	s.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	_, data, err := s.conn.ReadMessage()
@@ -344,6 +349,9 @@ func (s *elevenStream) next() {
 		s.err = speechFailed
 	case m.Error == "quota_exceeded" || m.Error == "insufficient_credits":
 		s.err = noSpeechCredit
+	// The second is what free accounts get for a default voice that was retired.
+	case m.Error == "voice_not_found" || m.Error == "payment_required" && strings.Contains(m.Why, "library voices"):
+		s.err = fmt.Errorf("%w (%s)", voiceGone, m.Error)
 	case m.Error != "":
 		if !reasonPattern.MatchString(m.Error) {
 			m.Error = "unknown"
