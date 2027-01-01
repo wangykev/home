@@ -137,6 +137,7 @@ function closeMic(note = '') {
   mic.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); });
   mic.ctx?.close();
   Object.assign(mic, { on: false, state: 'idle', note, stream: null, ctx: null });
+  if (live) endLive();
   resetTurn();
   renderMic(); renderStatus();
 }
@@ -150,7 +151,7 @@ const listenUntil = last => Math.max(last + MORE, Date.now() + 1500); // Also af
 const carry = { first: '', last: 0, until: 0, peak: 0, since: 0, judging: false, next: null };
 
 const mayCarry = () => !!asking && !!carry.first && !speaking();
-const carrying = () => (carry.judging || !!turnBuffer.frames) && Date.now() - carry.since < 8000
+const carrying = () => (carry.judging || !!turnBuffer.frames || !!live?.going) && Date.now() - carry.since < 8000
   || Date.now() < carry.until && turnBuffer.recent.filter(Boolean).length > 1; // The start of a word.
 
 // heldBack waits until it is clear that they have nothing to add. It returns
@@ -160,14 +161,15 @@ async function heldBack(signal) {
   return !signal.aborted;
 }
 
-// addMore is called with what they said next.
-async function addMore(text, last, peak) {
+// addMore is called with what they said next, and with both parts together when
+// they were heard that way.
+async function addMore(text, last, peak, whole = '') {
   const first = carry.first, job = asking;
   // Somebody across the room, or a TV.
   if (peak < carry.peak * .2) return;
   carry.judging = true;
   try {
-    const got = await call('POST', '/api/more', { first, second: text });
+    const got = await call('POST', '/api/more', { first, second: text, whole });
     if (asking !== job || carry.first !== first || got.what === 'no') return;
     carry.first = '';
     carry.next = { text: got.text, first: got.what === 'join' ? first : '', last, peak };
@@ -184,6 +186,62 @@ async function nextPart() {
   if (asking) return;
   Object.assign(carry, { last: next.last, until: listenUntil(next.last), peak: next.peak });
   ask(next.text, true, next.first);
+}
+
+/* A speech service can hear the words as they are spoken. Then Core decides when
+   the request is over, and goes on listening for what they add. */
+
+let live = null;
+
+function goLive(frames) {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/listen`);
+  const mine = live = { ws, frames: [], first: '', going: false, peak: 0, crowd: false };
+  ws.onopen = () => { for (const f of mine.frames) ws.send(f); };
+  ws.onclose = () => {
+    if (live !== mine) return;
+    if (!mine.first) mic.note = 'Venus lost the connection while listening. Try again.';
+    endLive();
+  };
+  ws.onmessage = e => { if (live === mine) hearLive(JSON.parse(e.data)); };
+  for (const f of frames) feedLive(f);
+}
+
+function feedLive(pcm, level = 0) {
+  live.peak = Math.max(level, live.peak);
+  live.frames.push(pcm);
+  if (live.ws.readyState === WebSocket.OPEN) live.ws.send(pcm);
+}
+
+function endLive() {
+  const was = live;
+  live = null;
+  was?.ws.close();
+  resetTurn();
+  renderMic();
+  if (trial) trialClosed();
+}
+
+function hearLive(d) {
+  if (d.so_far !== undefined) { mic.words = d.so_far; renderStatus(); return; }
+  if (d.more !== undefined) {
+    if (d.more && !live.going) { carry.since = Date.now(); if (trial) trialBegan(); }
+    live.going = d.more;
+    return;
+  }
+  const last = Date.now() - (d.ago || 0);
+  if (d.text) {
+    live.first = d.text;
+    if (trial) { trialEnded({ score: d.sound, wait: 0, ends: 0, by: d.by, text: d.text, frames: live.frames }, d.ago); return; }
+    Object.assign(carry, { last, until: listenUntil(last), peak: live.peak });
+    ask(d.text, true, '', d.crowd);
+  } else if (d.whole) {
+    live.going = false;
+    if (trial) { trialMore(d.second); return; }
+    if (mayCarry()) addMore(d.second, last, live.peak, d.whole);
+  } else {
+    if (d.error) mic.note = d.error;
+    endLive();
+  }
 }
 
 function resetTurn() {
@@ -218,8 +276,14 @@ function hearFrame({ pcm, level }) {
   const t = turnBuffer;
   const more = mayCarry();
   if (asking && !more || speaking() || Date.now() < speaker.quiet) {
+    if (live) endLive();
     if (t.frames || t.before.length) resetTurn();
     setMic(speaking() ? 'speaking' : asking ? 'thinking' : 'follow_up');
+    return;
+  }
+  if (live) {
+    setMic(more && !live.going ? 'thinking' : 'capturing');
+    feedLive(pcm, level);
     return;
   }
   t.floor = Math.min(level < t.floor ? level : t.floor * 1.01 + 1e-6, .03);
@@ -236,6 +300,7 @@ function hearFrame({ pcm, level }) {
     if (more) carry.since = Date.now();
     t.frames = t.before; t.before = []; t.voiced = 4; t.silent = 0; t.recent = []; t.back = back; t.voice = 0; t.levels.splice(-10);
     mic.note = '';
+    if (app.hears && !more) { mic.words = ''; goLive(t.frames); resetTurn(); setMic('capturing'); return; }
     if (trial) trialBegan();
     setMic('capturing');
     return;
@@ -262,7 +327,7 @@ function hearFrame({ pcm, level }) {
 }
 
 const joined = frames => {
-  const audio = new Int16Array(frames.length * frames[0].length);
+  const audio = new Int16Array(frames.length && frames.length * frames[0].length);
   frames.forEach((f, i) => audio.set(f, i * f.length));
   return audio;
 };
@@ -334,13 +399,13 @@ function renderMic() {
   if (!app?.virtual) return;
   const b = $('mic');
   b.textContent = mic.opening ? 'Opening the microphone…' : mic.on ? 'Stop listening' : 'Start talking';
-  b.disabled = mic.opening || !app.ears;
+  b.disabled = mic.opening || !app.ears && !app.hears;
   b.classList.toggle('primary', !mic.on);
   b.setAttribute('aria-pressed', mic.on);
   $('skip').hidden = !speaking();
   loudness();
-  $('mic-note').textContent = mic.note || (!app.ears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
-    : (app.ears_local ? `Recordings${app.mouth_local ? ' and the voice' : ''} stay on this computer. Questions go to Google’s Gemini as text` : 'While it listens, recordings go to Google’s Gemini')
+  $('mic-note').textContent = mic.note || (!app.ears && !app.hears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
+    : (app.hears && !app.hears_local ? `From when you start talking until Venus has answered, recordings go to ${app.hears}. Questions go to Google’s Gemini as text` : app.ears_local ? `Recordings${app.mouth_local ? ' and the voice' : ''} stay on this computer. Questions go to Google’s Gemini as text` : 'While it listens, recordings go to Google’s Gemini')
       + (app.mouth && !app.mouth_local ? ', and answers to ElevenLabs.' : '.'));
   $('mic-note').classList.toggle('error', !!mic.note);
 }

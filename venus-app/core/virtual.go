@@ -486,6 +486,7 @@ func (p *panel) mountRoom(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /api/hear", p.guard(p.hear))
 	mux.HandleFunc("POST /api/turn", p.guard(p.turnEnd))
+	mux.HandleFunc("GET /api/listen", p.guard(p.listenTo))
 	mux.HandleFunc("POST /api/more", p.guard(p.more))
 	mux.HandleFunc("POST /api/say", p.guard(p.sayAloud))
 	mux.HandleFunc("POST /api/door", p.guard(p.moveDoor))
@@ -498,6 +499,7 @@ func useKeyFiles(folder string) {
 		"VENUS_GEMINI_KEY_FILE":            "gemini.key",
 		"VENUS_GEMINI_BACKUP_KEY_FILE":     "gemini2.key",
 		"VENUS_SEARCH_KEY_FILE":            "gemini-search.key",
+		"VENUS_DEEPGRAM_KEY_FILE":          "deepgram.key",
 		"VENUS_ELEVENLABS_KEY_FILE":        "elevenlabs.key",
 		"VENUS_SOLOIST_KEY_FILE":           "soloist.key",
 		"VENUS_YOUTUBE_KEY_FILE":           "youtube.key",
@@ -549,6 +551,10 @@ func virtualPanel() *panel {
 	} else {
 		log.Print("Smart Turn isn't set up, so a short silence ends each sentence. Run voice/get-turn.sh to let people pause.")
 	}
+	if j := voiceEar(".."); j != nil {
+		c.voices = j
+		go j.listener()(make([]byte, frameBytes)) // Starts it.
+	}
 	model := os.Getenv("VENUS_WHISPER_MODEL")
 	if model == "" {
 		model = filepath.Join("..", "build", "whisper", "ggml-base.en.bin") // Where get-whisper.sh puts it.
@@ -564,6 +570,15 @@ func virtualPanel() *panel {
 		c.ears = geminiEars(keys...)
 		log.Print("Whisper isn't installed, so recordings go to Gemini and use up its daily limit. The README has the steps.")
 	}
+	var whisper transcriber
+	if c.earsLocal {
+		whisper = c.ears
+	}
+	choice := os.Getenv("VENUS_EARS")
+	if choice == "" {
+		choice = "google" // By far the best in noise. Without its key, Whisper listens after each pause.
+	}
+	c.hears = liveEarsFromEnv(choice, keys, keyFromEnv("VENUS_DEEPGRAM_KEY_FILE"), whisper)
 	if len(keys) == 0 {
 		log.Print("No Gemini key, so only device and board commands work. Put one in ~/.venus/gemini.key.")
 	}

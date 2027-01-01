@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,8 @@ type panelConfig struct {
 	mouth      speechSynthesizer // For the browser's speaker in virtual mode, or nil.
 	mouthLocal bool              // It speaks on this computer.
 	turns      turnScorer        // Hears whether a sentence is finished, or nil.
+	voices     *turnJudge        // Hears voices in noise, or nil.
+	hears      *liveEars         // A speech service that listens along, or nil.
 }
 
 type exchange struct {
@@ -92,6 +95,7 @@ type exchange struct {
 	drop       bool    // Forgets the last question only.
 	toBoard    bool    // They asked for the board.
 	planned    bool    // It was asked earlier, for now.
+	part       bool    // One of several requests in a sentence.
 }
 
 // session is one signed-in browser. They all share one conversation.
@@ -106,6 +110,7 @@ type attempts struct {
 }
 
 type panel struct {
+	noticed noticed // For what waits for something to happen.
 	panelConfig
 	hub       *hub
 	chat      *conversation
@@ -132,6 +137,9 @@ type panel struct {
 func newPanel(c panelConfig) *panel {
 	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, plans: &plans{}, bar: newBar(c.dataDir), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
 	p.timers.done = func(string) { p.hub.log("good", "A timer finished") }
+	p.timers.ended = func(id int) {
+		p.happen(func(x plan) bool { return x.After == "timer "+strconv.Itoa(id) })
+	}
 	p.timers.changed = p.save
 	p.digest = sha256.Sum256([]byte(c.password))
 	if c.voiceDir != "" {
@@ -433,6 +441,10 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	reply["mouth"] = p.mouth != nil
 	reply["mouth_local"] = p.mouthLocal
 	reply["turns"] = p.turns != nil
+	if p.hears != nil {
+		reply["hears_local"] = p.hears.local
+		reply["hears"] = p.hears.name
+	}
 	reply["status"] = p.status()
 	if p.voice != nil {
 		view, err := p.voice.view()
@@ -635,6 +647,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 		Stream bool   `json:"stream"` // Send the start of a slow answer first, on its own line.
 		Spoken bool   `json:"spoken"` // They may carry on, which takes it back.
 		First  string `json:"first"`  // What they had asked before they carried on.
+		Crowd  bool   `json:"crowd"`  // Others were talking, so some of it may be theirs.
 	}
 	if !receive(w, r, &body) {
 		return
@@ -666,7 +679,7 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	if p.before = nil; body.Spoken {
 		p.before = p.remember(r.Context(), text)
 	}
-	done := exchange{Question: text}
+	done := exchange{Question: p.mend(r.Context(), text, body.Crowd && body.Spoken)}
 	started := false
 	if body.Stream {
 		done.early = func(text string) {

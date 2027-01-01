@@ -323,7 +323,7 @@ function renderStatus() {
   ring.classList.toggle('breathing', lit && (state === 'thinking' || state === 'speaking'));
   const [title, note] = !app.virtual ? STATES[state] || [state, '']
     : state === 'offline' ? ['Microphone off', 'Press Start talking, or type.']
-      : state === 'follow_up' ? ['Listening', 'Just talk. You don’t need “Hey Venus”.'] : STATES[state] || [state, ''];
+      : state === 'follow_up' ? ['Listening', 'Just talk. You don’t need “Hey Venus”.'] : state === 'capturing' && mic.words ? ['Hearing you', mic.words] : STATES[state] || [state, ''];
   const text = preview ? 'Previewing a color' : title;
   if ($('state').textContent !== text) $('state').textContent = text;
   $('state-note').textContent = preview ? `Shown while: ${title.toLowerCase()}` : state === 'offline' && !app.chat ? 'Nothing is connected to Core.' : note;
@@ -447,7 +447,7 @@ function renderMemory() {
     : app.board ? 'Remembers what’s on the board' : app.exchanges.length ? 'Your next question starts fresh' : '';
 }
 
-async function ask(text, spoken, first = '') { // spoken answers are read aloud. first is what this carries on from.
+async function ask(text, spoken, first = '', crowd = false) { // spoken answers are read aloud. first is what this carries on from.
   const aloud = () => spoken || $('speak').checked;
   text = text.trim();
   if (!text || asking || !canAsk()) return;
@@ -482,7 +482,7 @@ async function ask(text, spoken, first = '') { // spoken answers are read aloud.
     voiced = voiced.then(() => !spoken || heldBack(signal)).then(ok => { if (ok && words) say(words, more, voice); else voice?.stop.abort(); });
   };
   try {
-    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first }, signal, start => {
+    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd }, signal, start => {
       told = start;
       answer.className = 'a';
       answer.textContent = start;
