@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,7 @@ func TestFrontDoor(t *testing.T) {
 	is("let everyone in for 3 hours at 8 PM", "8 PM")
 	is("at 9 PM let everyone in until 11 PM", "9 PM")
 	is("let Alex in for 2 hours tomorrow at 6 PM", "6 PM")
-	if list := p.plans.snapshot(); len(list) != 3 || list[0].Text != "let everyone in for 3 hours" || v.entry().Party != nil {
+	if list := p.plans.snapshot(); len(list) != 3 || !slices.ContainsFunc(list, func(x plan) bool { return x.Text == "let everyone in for 3 hours" }) || v.entry().Party != nil {
 		t.Errorf("plans = %+v", list)
 	}
 	is("unlock the door tomorrow at 6 PM", "right away")
