@@ -35,7 +35,8 @@ let preview = null;   // A ring color being edited.
 
 /* ---------- requests ---------- */
 
-// early gets the start of an answer whose rest takes longer.
+// early gets the start of an answer whose rest takes longer, or with wait set,
+// something to say meanwhile.
 async function call(method, path, body, signal, early) {
   let res;
   try {
@@ -57,7 +58,7 @@ async function call(method, path, body, signal, early) {
         text += value;
         for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
           data = JSON.parse(text.slice(0, end));
-          if (data.early) early(data.early, data.voice);
+          if (data.early || data.wait) early(data.early || data.wait, data.voice, !!data.wait);
         }
       }
       if (!data.exchange && !data.error) data = { error: 'Core stopped before the answer was finished. Try again.' };
@@ -477,7 +478,7 @@ async function ask(text, spoken, first = '', crowd = false, after = false) {
     pending.querySelector('.from')?.remove();
     pending.append(el('div', { className: 'meta' }, b));
   };
-  let told = '', shown = null, voiced = Promise.resolve();
+  let told = '', begun = false, shown = null, voiced = Promise.resolve();
   const signal = asking.signal;
   carry.first = spoken ? text : ''; carry.shown = null;
   const aloudLater = (words, more, who) => {
@@ -485,14 +486,14 @@ async function ask(text, spoken, first = '', crowd = false, after = false) {
     voiced = voiced.then(() => !spoken || heldBack(signal)).then(ok => { if (ok && words) say(words, more || after, voice, who); else voice?.stop.abort(); });
   };
   try {
-    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd, also: after && !first }, signal, (start, who) => {
-      told = start;
-      answer.className = 'a';
+    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd, also: after && !first }, signal, (start, who, wait) => {
+      if (!wait) told = start;
+      answer.className = wait ? 'a wait' : 'a';
       answer.textContent = start;
-      pending.append(el('p', { className: 'from', textContent: 'Finding out more…' }));
+      if (!wait) pending.append(el('p', { className: 'from', textContent: 'Finding out more…' }));
       toBottom();
-      showSaid(text, start);
-      if (aloud()) aloudLater(start, false, who);
+      if (wait) showSaid(text, start, 'note'); else showSaid(text, start);
+      if (aloud()) { aloudLater(start, begun, who); begun = true; }
     });
     app.exchanges.push(res.exchange);
     app.remembered = res.remembered;
@@ -505,11 +506,11 @@ async function ask(text, spoken, first = '', crowd = false, after = false) {
     setTimeout(renderStatus, 2600);
     showSaid(text, res.exchange.to === 'board' ? 'On the board' : res.exchange.answer);
     const quiet = !aloud() || res.exchange.to === 'board';
-    aloudLater(quiet ? '' : told ? res.exchange.answer.slice(told.length) : res.exchange.answer, !!told, res.exchange.voice);
+    aloudLater(quiet ? '' : told ? res.exchange.answer.slice(told.length) : res.exchange.answer, begun, res.exchange.voice);
     await voiced;
     if (signal.aborted && carry.next) { app.exchanges.pop(); shown.forEach(n => n.remove()); app.talk = -1; }
   } catch (err) {
-    if (carry.next?.first) { pending.remove(); app.talk = -1; } else if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else { again(err.message); if (spoken) { aloudLater(err.message); await voiced; if (carry.next?.first) pending.remove(); } }
+    if (carry.next?.first) { pending.remove(); app.talk = -1; } else if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else { again(err.message); if (spoken) { aloudLater(err.message, begun); await voiced; if (carry.next?.first) pending.remove(); } }
   } finally {
     asking = null;
     if (!speaking()) carry.first = '';

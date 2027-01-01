@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,24 @@ type homeError struct{ error }
 
 func (e homeError) Unwrap() error { return e.error }
 
+var (
+	lookLines = []string{"Let me look that up.", "One second, let me check.", "Let me look that up for you.", "Let me find out for you."}
+	lookTurn  atomic.Uint32
+	skyWords  = []string{" weather ", " forecast ", " rain ", " raining ", " snow ", " snowing ", " temperature outside "}
+)
+
+// looking says that the answer takes a few seconds, so the quiet isn't puzzling.
+func (x *exchange) looking(question string) {
+	if x.wait == nil {
+		return
+	}
+	line := lookLines[int(lookTurn.Add(1)-1)%len(lookLines)]
+	if mentions(question, skyWords) {
+		line = "Let me check the weather."
+	}
+	x.wait(line)
+}
+
 // think asks Gemini, and looks things up when the answer needs it. own is
 // whether the text is a question, rather than words to put on the board.
 func (p *panel) think(ctx context.Context, x *exchange, text, style string, own bool) (string, error) {
@@ -53,6 +72,9 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 		} else if !canSearch || ctx.Err() != nil {
 			return "", err
 		}
+	}
+	if asked {
+		x.looking(text)
 	}
 	must, more := canSearch && (asked || own && changes(text)), false
 	if canSearch && own && !must && mentions(text, moreWords) {
@@ -157,6 +179,7 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 		if answer != "" && x.early != nil {
 			x.early(answer) // The search takes a few seconds. This is ready now.
 		}
+		x.looking(need.question)
 		var found finding
 		if found, failed = p.lookups.search(ctx, need.question, text, x.recall.known(), prices); failed == nil {
 			answer = strings.TrimSpace(answer + " " + found.text)
@@ -203,6 +226,9 @@ func invented(reply, known string) bool {
 }
 
 func (p *panel) giveNews(ctx context.Context, x *exchange, topic, words string) (string, error) {
+	if x.wait != nil {
+		x.wait("Let me check the news.")
+	}
 	f, err := p.lookups.rundown(ctx, topic, words)
 	if err != nil {
 		p.hub.log("bad", "A news rundown failed: %v", err)

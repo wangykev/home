@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,7 +31,7 @@ const (
 		"Choose the %s most important stories%s. Judge importance by how many newsrooms cover a story, how many people it affects, and how new it is. " +
 		"Leave out opinion, shopping, celebrity and soft features unless there is little else. Merge articles about the same story, and never give one story twice. Each line is about one story only: never join two different ones. " +
 		"Write each story on its own line: two natural spoken sentences, about 35 words, saying what happened and then a key detail, reason or next step that the articles give. Start with the biggest story. " +
-		"Use only facts from the articles, never your memory. Keep who did what to whom exactly right, and say who claims something that is disputed. " +
+		"Use only facts from the articles, never your memory. Keep who did what to whom exactly right, and say who claims something that is disputed. Don't say which newsroom a story is from, because that is added. " +
 		"Use plain text without headings, bullets or an introduction. End each line with its article numbers in brackets, such as [3, 17]. " +
 		"After the stories, write one line starting with BOARD: and the three biggest stories as tiny headlines of at most 16 characters each, separated by |, " +
 		"such as BOARD: FED CUTS RATES | STORM HITS OHIO | LAKERS WIN."
@@ -284,7 +285,7 @@ func readRundown(reply string, list []article) (finding, error) {
 		if !strings.ContainsAny(text[len(text)-1:], ".!?\"") {
 			text += "."
 		}
-		stories = append(stories, text)
+		stories = append(stories, "From "+outlets(from)+": "+text)
 		// Google News links go through Google, so prefer a newsroom's own.
 		sort.SliceStable(from, func(i, j int) bool {
 			return !strings.HasPrefix(from[i].link, "https://news.google.") && strings.HasPrefix(from[j].link, "https://news.google.")
@@ -299,6 +300,22 @@ func readRundown(reply string, list []article) (finding, error) {
 	}
 	f.text = strings.Join(stories, "\n")
 	return f, nil
+}
+
+// outlets names the first two newsrooms a story came from. It goes by the
+// articles, so Gemini can't credit the wrong one.
+func outlets(from []article) string {
+	var names []string
+	for _, a := range from {
+		name := a.outlet
+		if name == "BBC" {
+			name = "the BBC"
+		}
+		if !slices.Contains(names, name) && len(names) < 2 {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, " and ")
 }
 
 // tinyHeadlines puts one story on each row, and leaves out any that don't fit.

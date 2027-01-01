@@ -123,6 +123,8 @@ Venus doesn't listen while it talks. Press Esc to skip an answer.
   After that it doesn't listen until it has finished talking. What is heard over its voice has
   to be about as loud as your request, not its own words, and either a clear command or sound
   added, like “and…”. If in doubt, it is ignored.
+- When an answer needs the web or the news, it says so first, such as “Let me look that up”,
+  because that takes a few seconds.
 - One sentence can hold several requests, such as “volume down, and remind me to call the
   dentist tomorrow”. Fixed words split the plain ones at once, and Gemini the rest.
   “Turn everything off” is for the lights, the TV and the music, and can have exceptions.
@@ -339,6 +341,7 @@ disagree about them. Both feeds need no key, but they are unofficial and could
 stop working. Core then searches instead, and those figures may be slightly off. Core never runs
 commands from text it found on the web.
 
+Each story starts with the newsrooms it came from, such as “From NPR and the BBC”.
 A rundown takes the last 30 hours of articles from Google News, BBC, NPR, CBS,
 PBS, ABC, CNBC and ESPN, and Gemini picks and words about five stories. Each
 must name its article, or it's left out. It also covers world, US, business,

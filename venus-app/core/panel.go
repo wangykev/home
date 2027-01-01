@@ -90,6 +90,7 @@ type exchange struct {
 	brief string            // The answer in a few words, for the board.
 	live  bool              // Holds text from outside, which must never run a command.
 	early func(text string) // Gets the start of an answer whose rest is slow, or nil.
+	wait  func(text string) // Gets something to say before a slow answer, or nil.
 
 	recall     *recall // What it could refer to, once looked up.
 	about      *shown  // What the board's message is about, if not this exchange.
@@ -715,14 +716,22 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	done := exchange{Question: p.mend(r.Context(), text, body.Crowd && body.Spoken)}
 	started := false
 	if body.Stream {
-		done.early = func(text string) {
-			part := map[string]string{"early": text}
+		tell := func(kind, text string) {
+			part := map[string]string{kind: text}
 			if done.Voice != "" {
 				part["voice"] = done.Voice
 			}
 			send(w, http.StatusOK, part)
 			http.NewResponseController(w).Flush()
 			started = true
+		}
+		done.early = func(text string) { tell("early", text) }
+		if body.Spoken {
+			done.wait = func(text string) {
+				if !started { // Once is enough, also for two searches.
+					tell("wait", text)
+				}
+			}
 		}
 	}
 	finish := func(status int, body any) {

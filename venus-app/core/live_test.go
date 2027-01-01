@@ -218,6 +218,31 @@ func TestLiveAnswers(t *testing.T) {
 		}
 	}
 
+	// Spoken, it says first that it takes a moment, and only when it does.
+	spoken := func(q string) []string {
+		t.Helper()
+		res, err := b.http.Post(b.url+"/api/ask", "application/json", strings.NewReader(fmt.Sprintf(`{"text":%q,"stream":true,"spoken":true}`, q)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		return strings.Split(strings.TrimSpace(string(body)), "\n")
+	}
+	for q, want := range map[string]string{"Search for good pizza": `{"wait":"`, "Tell me the news": `{"wait":"`, "Search for the weather in Paris": `{"wait":"Let me check the weather."}`} {
+		if got := spoken(q); len(got) != 2 || !strings.HasPrefix(got[0], want) || !strings.Contains(got[1], `"exchange"`) {
+			t.Errorf("%q spoken = %q", q, got)
+		}
+	}
+	for _, q := range []string{"What price is Rivian at?", "Tell me a joke"} {
+		if got := spoken(q); len(got) != 1 {
+			t.Errorf("%q spoken = %q", q, got)
+		}
+	}
+	if got := spoken("Why did Rivian move?"); len(got) != 2 || !strings.HasPrefix(got[0], `{"early":"`) { // The price is enough to say.
+		t.Errorf("spoken = %q", got)
+	}
+
 	// Ordinary questions never use the paid key. News and requests to search do.
 	for q, want := range map[string]bool{"What is the capital of France?": false, "How do I make chicken stock?": false, "Tell me the news": true, "Look up the capital of France": true, "Search for good pizza": true} {
 		if ask(q, 200); (asked != "") != want {
