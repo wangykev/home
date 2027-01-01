@@ -64,6 +64,8 @@ type panelConfig struct {
 	earsServer *whisperServer    // Ends with Core, or nil.
 	mouth      speechSynthesizer // For the browser's speaker in virtual mode, or nil.
 	mouthLocal bool              // It speaks on this computer.
+	mommy      speechSynthesizer // For mommy mode, or nil.
+	lobby      lobby             // Who was let in downstairs, or nil.
 	turns      turnScorer        // Hears whether a sentence is finished, or nil.
 	voices     *turnJudge        // Hears voices in noise, or nil.
 	hears      *liveEars         // A speech service that listens along, or nil.
@@ -78,6 +80,7 @@ type exchange struct {
 	To       string    `json:"to"`    // speak, board or both
 	Board    []string  `json:"board,omitempty"`
 	Note     string    `json:"note,omitempty"`
+	Voice    string    `json:"voice,omitempty"` // mommy, or nothing for the usual one.
 	Sources  []source  `json:"sources,omitempty"`
 	Queries  []string  `json:"queries,omitempty"`
 
@@ -96,6 +99,8 @@ type exchange struct {
 	toBoard    bool    // They asked for the board.
 	planned    bool    // It was asked earlier, for now.
 	part       bool    // One of several requests in a sentence.
+	greet      bool    // Words to say to whoever it is about.
+	who        string  // Who came in, if they said.
 }
 
 // session is one signed-in browser. They all share one conversation.
@@ -124,10 +129,13 @@ type panel struct {
 	home      *homeLink
 	digest    [32]byte
 	streams   atomic.Int32
-	unmuted   int         // The volume before muting. Held with chat.turn.
-	pick      songPick    // The last song asked for, in case it was wrong. Held with chat.turn.
-	lastMedia string      // "Music" or "TV", whichever was used last. Held with chat.turn.
-	before    *checkpoint // From before the last spoken request. Held with chat.turn.
+	unmuted   int          // The volume before muting. Held with chat.turn.
+	pick      songPick     // The last song asked for, in case it was wrong. Held with chat.turn.
+	mommyMode atomic.Bool  // Every answer is in that voice.
+	mommyEnds atomic.Int64 // When that stops, in Unix ms, or 0 for never.
+	aloud     atomic.Bool  // The answer on its way to the Pi's speaker is in that voice.
+	lastMedia string       // "Music" or "TV", whichever was used last. Held with chat.turn.
+	before    *checkpoint  // From before the last spoken request. Held with chat.turn.
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -136,6 +144,9 @@ type panel struct {
 
 func newPanel(c panelConfig) *panel {
 	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, plans: &plans{}, bar: newBar(c.dataDir), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
+	if c.lobby == nil && c.room != nil {
+		p.lobby = c.room
+	}
 	p.timers.done = func(string) { p.hub.log("good", "A timer finished") }
 	p.timers.ended = func(id int) {
 		p.happen(func(x plan) bool { return x.After == "timer "+strconv.Itoa(id) })
@@ -244,6 +255,7 @@ func panelFromEnv() *panel {
 	c.password, c.broken = password, !ok
 	c.respond = geminiFromEnv()
 	c.lookups = liveFromEnv()
+	c.lobby = lobbyFromEnv()
 	p := newPanel(c)
 	if p.home != nil {
 		go p.home.watch()
@@ -439,6 +451,10 @@ func (p *panel) state(w http.ResponseWriter, r *http.Request) {
 	reply["ears"] = p.ears != nil
 	reply["ears_local"] = p.earsLocal
 	reply["mouth"] = p.mouth != nil
+	reply["mommy"] = p.mommy != nil
+	if p.room != nil && p.lobby == lobby(p.room) {
+		reply["residents"] = residents // For pretending to come home.
+	}
 	reply["mouth_local"] = p.mouthLocal
 	reply["turns"] = p.turns != nil
 	if p.hears != nil {
@@ -589,10 +605,14 @@ func (p *panel) leave() { <-p.chat.turn }
 func (p *panel) answer(ctx context.Context, x *exchange, how string) error {
 	limited, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	prepare(p.mouth)
 	remembers, _, _ := p.chat.memory()
 	x.At, x.Fresh = time.Now(), remembers == 0
-	err := p.carryOut(limited, x)
+	done := p.asMommy(x)
+	prepare(p.voiceNamed(x.Voice))
+	var err error
+	if !done {
+		err = p.carryOut(limited, x)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -625,7 +645,9 @@ func (p *panel) askAloud(ctx context.Context, text string, _ bool) (answer strin
 	}
 	defer p.leave()
 	x := exchange{Question: text}
-	if err := p.answer(ctx, &x, "spoken"); err != nil {
+	err = p.answer(ctx, &x, "spoken")
+	p.aloud.Store(x.Voice == mommy)
+	if err != nil {
 		return printable(explain(err)), false, ctx.Err()
 	}
 	return printable(x.Answer), x.To == "board", nil
@@ -683,7 +705,11 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	started := false
 	if body.Stream {
 		done.early = func(text string) {
-			send(w, http.StatusOK, map[string]string{"early": text})
+			part := map[string]string{"early": text}
+			if done.Voice != "" {
+				part["voice"] = done.Voice
+			}
+			send(w, http.StatusOK, part)
 			http.NewResponseController(w).Flush()
 			started = true
 		}

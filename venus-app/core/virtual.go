@@ -51,6 +51,7 @@ type virtualHome struct {
 	*demoHome
 	sensor sync.Mutex
 	front  door
+	lobby  entries // Who was let in downstairs.
 }
 
 func newVirtualHome() *virtualHome {
@@ -371,7 +372,7 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	prepare(p.mouth)
+	prepare(p.voiceNow())
 	text, err := p.ears(ctx, pcm)
 	if r.Context().Err() != nil {
 		return
@@ -386,6 +387,9 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 		return
 	}
 	text = heard(text)
+	if _, named := forMommy(text); named {
+		prepare(p.voiceNamed(mommy))
+	}
 	wait, ends := p.pauseWords(text)
 	send(w, http.StatusOK, map[string]any{"text": text, "wait": wait, "ends": ends})
 }
@@ -403,14 +407,15 @@ func (p *panel) pauseWords(text string) (wait, ends int) {
 // sayAloud streams one reply as 16 kHz mono S16_LE.
 func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
-		Text string `json:"text"`
+		Text  string `json:"text"`
+		Voice string `json:"voice"`
 	}
 	if !receive(w, r, &body) {
 		return
 	}
-	text := printable(body.Text)
+	text, mouth := printable(body.Text), p.voiceNamed(body.Voice)
 	switch {
-	case p.mouth == nil:
+	case mouth == nil:
 		fail(w, http.StatusConflict, "Venus has no voice of its own yet.")
 		return
 	case text == "" || len(text) > 2800:
@@ -421,7 +426,7 @@ func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 	defer cancel()
 	conn := http.NewResponseController(w)
 	conn.SetWriteDeadline(time.Now().Add(65 * time.Second))
-	audio, err := p.mouth.Synthesize(ctx, text)
+	audio, err := mouth.Synthesize(ctx, text)
 	if err == nil {
 		defer audio.Close()
 	}
@@ -464,9 +469,19 @@ func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 
 func (p *panel) moveDoor(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
-		Open bool `json:"open"`
+		Open bool   `json:"open"`
+		In   string `json:"in"` // Who pretends to be let in downstairs, instead.
 	}
 	if !receive(w, r, &body) {
+		return
+	}
+	if body.In != "" {
+		if !p.room.letIn(body.In) {
+			fail(w, http.StatusBadRequest, "The lobby door doesn't know them.")
+			return
+		}
+		p.hub.log("info", "%s was let in downstairs", body.In)
+		send(w, http.StatusOK, p.room.door())
 		return
 	}
 	if p.room.setDoor(body.Open) {
@@ -501,6 +516,7 @@ func useKeyFiles(folder string) {
 		"VENUS_SEARCH_KEY_FILE":            "gemini-search.key",
 		"VENUS_DEEPGRAM_KEY_FILE":          "deepgram.key",
 		"VENUS_ELEVENLABS_KEY_FILE":        "elevenlabs.key",
+		"VENUS_FISH_KEY_FILE":              "fish.key",
 		"VENUS_SOLOIST_KEY_FILE":           "soloist.key",
 		"VENUS_YOUTUBE_KEY_FILE":           "youtube.key",
 		"VENUS_SPOTIFY_ID_FILE":            "spotify.id",
@@ -533,7 +549,7 @@ func virtualPanel() *panel {
 	}
 	room := newVirtualHome()
 	c := panelConfig{dataDir: os.Getenv("VENUS_DATA_DIR"), wall: &demoWall{}, home: room, room: room, player: newPretendPlayer(), tv: newPretendTV(),
-		respond: geminiFromEnv(), lookups: liveFromEnv()}
+		respond: geminiFromEnv(), lookups: liveFromEnv(), lobby: lobbyFromEnv()}
 	spotify := spotifyFromEnv(filepath.Join("..", "build", "spotify"), filepath.Join(keyFolder, "soloist"))
 	if spotify != nil {
 		c.player = spotify
@@ -545,6 +561,7 @@ func virtualPanel() *panel {
 	c.videos = youtubeFinder(youtubeSearchURL, keyFromEnv("VENUS_YOUTUBE_KEY_FILE"))
 	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
 	warmUp(c.mouth)
+	c.mommy = mommyFromEnv(c.mouth)
 	if j := smartTurn(".."); j != nil {
 		c.turns = func(_ context.Context, pcm []byte) (float64, error) { return j.score(pcm) }
 		go j.warm()

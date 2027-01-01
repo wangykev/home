@@ -263,7 +263,7 @@ func (p *panel) carryOutBoth(ctx context.Context, x *exchange, whole bool, parts
 	var failed error
 	worked, spoke := false, false
 	for i, part := range timersFirst(parts) {
-		one := exchange{At: x.At, Question: part, Fresh: x.Fresh, planned: x.planned, part: x.part || whole || i < len(parts)-1}
+		one := exchange{At: x.At, Question: part, Voice: x.Voice, Fresh: x.Fresh, planned: x.planned, part: x.part || whole || i < len(parts)-1}
 		err := p.carryOut(ctx, &one)
 		if ctx.Err() != nil {
 			return ctx.Err()

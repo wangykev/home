@@ -437,8 +437,11 @@ func count(n int, unit string) string {
 // carryOut decides where a reply goes and puts it there. The caller owns
 // p.chat.turn. x arrives with the question filled in.
 func (p *panel) carryOut(ctx context.Context, x *exchange) error {
+	if x.greet {
+		return p.greet(ctx, x)
+	}
 	if !x.planned {
-		if said, ok, err := p.wait(x, x.Question); ok {
+		if said, ok, err := p.wait(ctx, x, x.Question); ok {
 			x.Answer, x.To = said, "speak"
 			return err
 		}

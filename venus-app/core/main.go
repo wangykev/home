@@ -33,7 +33,11 @@ func handler(p *panel) http.Handler {
 	if token := os.Getenv("VENUS_VOICE_TOKEN"); token != "" {
 		host, _, err := net.SplitHostPort(listenAddr())
 		if err == nil && net.ParseIP(host).IsLoopback() && tokenPattern.MatchString(token) {
-			mux.HandleFunc("GET /ws/voice", coreVoice(token, p, localWhisper(os.Getenv("VENUS_WHISPER_MODEL")), voiceFromEnv()))
+			speech := voiceFromEnv()
+			if p.mommy == nil {
+				p.mommy = mommyFromEnv(speech)
+			}
+			mux.HandleFunc("GET /ws/voice", coreVoice(token, p, localWhisper(os.Getenv("VENUS_WHISPER_MODEL")), speech))
 		} else {
 			log.Print("Voice disabled. Use a loopback address and a 64-character lowercase hex token.")
 		}

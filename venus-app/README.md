@@ -857,6 +857,35 @@ first. Core's log says when Eve answered (`core/backup.go`).
 ElevenLabs' docs say its default voices, including Jessica, expire on December 31, 2026.
 Free accounts can't use the Infinity voices that replace them through the API.
 
+#### Mommy mode
+
+A second voice, for fun. It changes how Venus sounds, not what it can do.
+
+- **"Mommy mode on"** uses it for everything until **"mommy mode off"** or a restart.
+  **"Turn on mommy mode for 10 minutes"** ends by itself.
+- **"Hey Venus, mommy, what's the weather?"** uses it for one answer. So does ending with "in mommy voice".
+- **"When Derek comes home, welcome him and call him a good boy in mommy voice"** waits until
+  Derek is let in at the lobby door, by NFC tag, phone button or his phone arriving. The next time
+  the apartment door opens within 10 minutes is then taken to be him, and Gemini words the greeting.
+  Somebody leaving in between would be taken for him. Opening the lobby from the Home app gives no
+  name, so it doesn't count. This works for Kevin, Derek, Jace and Jaehyun. For anybody else, the
+  next time the door opens counts.
+
+In the virtual home, **Let in downstairs** by the door pretends to be the lobby. To use the real
+one, set `VENUS_DOOR_URL` to the ESP32's address, such as `http://10.0.0.50`. Core only reads its log
+page, and only while something waits for a resident. This hasn't been tried with the real ESP32. It also needs a sensor on
+the apartment door, which only the virtual home has. Plans are said aloud by the web page, not yet
+by the Pi's speaker.
+
+It needs a free [Fish Audio](https://fish.audio) key in `~/.venus/fish.key` for the virtual home, or
+in the file `VENUS_FISH_KEY_FILE` names. The text of these answers goes to Fish. Eve says an answer if
+Fish fails or isn't heard within 0.9 seconds. Without Eve, the usual voice does, if Fish fails.
+
+Venus uses Fish's older free model, `s2.1-pro-free`, which starts in about 0.3 seconds. The newer
+free one took 35 to 52. Fish calls the older one deprecated, gives no end date, and doesn't
+say where its "fair use" ends. The voice was uploaded by a user, so it could be removed.
+`core/mommy.go` has the voice and its style.
+
 #### Ask the running Core
 
 `chat.sh` can only talk. With `--venus`, Voice sends what it heard to a running

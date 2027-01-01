@@ -47,6 +47,11 @@ type plan struct {
 	After string    `json:"after,omitempty"` // What it waits for instead of a time. Then At is when to forget it.
 	Event string    `json:"event,omitempty"` // The same in words.
 	Song  string    `json:"song,omitempty"`  // What played when they asked.
+	Voice string    `json:"voice,omitempty"` // Whose voice says it. Empty is the usual one.
+	Who   string    `json:"who,omitempty"`   // Who should come in.
+	Greet bool      `json:"greet,omitempty"` // Text is what to say to them.
+	Lobby bool      `json:"lobby,omitempty"` // Who must have been let in downstairs first.
+	Since time.Time `json:"since,omitzero"`  // When it was asked.
 }
 
 type plans struct {
@@ -1080,6 +1085,9 @@ func (p *panel) comeUp(now time.Time) {
 
 func (p *panel) fire(x plan, now time.Time) {
 	late := now.Sub(x.At)
+	if p.inMommyMode() && p.mommy != nil {
+		x.Voice = mommy
+	}
 	if x.Do {
 		if late > lateRequest {
 			p.hub.log("bad", "Missed a planned request, because Core wasn't running")
@@ -1143,13 +1151,14 @@ func (p *panel) carryOutPlan(x plan) {
 		p.putThingsBack(ctx, x)
 		return
 	}
-	e := exchange{Question: x.Text, planned: true}
+	e := exchange{Question: x.Text, Voice: x.Voice, planned: true, greet: x.Greet, who: x.Who}
 	err := p.answer(ctx, &e, "planned")
+	x.Voice = e.Voice
 	switch {
 	case err != nil:
 		p.plans.finish(x, "I couldn't "+toYou(split(lowerFirst(x.Text)))+". "+explain(err), 0)
 		p.hub.log("bad", "A planned request failed")
-	case e.To != "board" && (split(x.Text).opens(sayWords) > 0 || split(x.Text).opens(phrases("give")) > 0):
+	case x.Greet || e.To != "board" && (split(x.Text).opens(sayWords) > 0 || split(x.Text).opens(phrases("give")) > 0):
 		p.plans.finish(x, e.Answer, 0)
 		p.hub.log("good", "Carried out a planned request")
 	default: // Lights and the board speak for themselves.

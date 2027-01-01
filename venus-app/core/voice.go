@@ -170,6 +170,9 @@ func voiceHandler(token string, recognize transcriber, watch ...func(state strin
 // transcripts, which the panel answers like typed questions, or only PCM.
 func coreVoice(token string, p *panel, recognize transcriber, speech speechSynthesizer) http.HandlerFunc {
 	times := latencyFromEnv()
+	if speech != nil && p.mommy != nil {
+		speech = &turnVoice{p, speech}
+	}
 	return voiceSocket(token, func(c *websocket.Conn) {
 		c.SetReadDeadline(time.Now().Add(3 * time.Second))
 		kind, first, err := c.ReadMessage()
