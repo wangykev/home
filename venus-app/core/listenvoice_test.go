@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,8 @@ func TestVoiceListensThroughCore(t *testing.T) {
 		asked <- turns[len(turns)-1].Parts[0].Text
 		return "Fine.", nil
 	}})
+	var early atomic.Int32
+	p.early = func() { early.Add(1) }
 	server := httptest.NewServer(coreVoice("secret", p, nil, nil))
 	defer server.Close()
 	dial := func(capabilities ...string) (*websocket.Conn, []string) {
@@ -105,6 +108,9 @@ func TestVoiceListensThroughCore(t *testing.T) {
 	}
 	id := strings.Repeat("a", 32)
 	m := speak(id)
+	if early.Load() == 0 {
+		t.Error("nothing got ready while they were talking")
+	}
 	ago, _ := m["ago"].(float64)
 	if m["type"] != "listened" || m["text"] != words || ago < 400 || ago > 700 {
 		t.Fatalf("heard %v", m)

@@ -91,6 +91,7 @@ type listener struct {
 	words   func(text string) (wait, ends int) // What the words of a pause deserve. nil settles nothing.
 	times   *latencyLog                        // Where each question's timing goes. nil keeps none.
 
+	early  func()                                                    // Connects to Gemini. May be nil.
 	listen func(context.Context) *listening                          // Hears a request as it is spoken. nil leaves it to Whisper.
 	mend   func(ctx context.Context, text string, crowd bool) string // Puts corrections right. May be nil.
 }
@@ -184,6 +185,11 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 		select {
 		case listened <- m:
 		case <-ctx.Done():
+		}
+	}, soon: func() {
+		prepare(voice)
+		if l.early != nil {
+			l.early()
 		}
 	}}
 	go func() {

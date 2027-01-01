@@ -24,6 +24,7 @@ const (
 type liveVoice struct {
 	open func(context.Context) *listening
 	tell func(map[string]any) // Sends a message to Voice.
+	soon func()               // Gets ready to answer, once there are words.
 
 	mu      sync.Mutex
 	id      string
@@ -83,7 +84,11 @@ func (v *liveVoice) begin(ctx context.Context, id string) {
 	go func() {
 		defer cancel()
 		told := false
-		err := l.follow(ctx, frames, nil, func(s string) {
+		err := l.follow(ctx, frames, func(s string) {
+			if s != "" && v.soon != nil {
+				v.soon()
+			}
+		}, func(s string) {
 			if told {
 				return
 			}

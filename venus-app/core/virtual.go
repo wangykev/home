@@ -375,6 +375,9 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	prepare(p.voiceNow())
+	if p.early != nil {
+		p.early()
+	}
 	text, err := p.ears(ctx, pcm)
 	if r.Context().Err() != nil {
 		return
@@ -545,6 +548,9 @@ func virtualVoice(folder, choice string, paid speechSynthesizer) (voice speechSy
 }
 
 func virtualPanel() *panel {
+	if self, err := os.FindProcess(os.Getpid()); err == nil {
+		fullSpeed(self) // Without a window, it otherwise hears everything late at times.
+	}
 	keyFolder := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		keyFolder = filepath.Join(home, ".venus")
@@ -574,6 +580,9 @@ func virtualPanel() *panel {
 	if j := voiceEar(".."); j != nil {
 		c.voices = j
 		go j.listener()(make([]byte, frameBytes)) // Starts it.
+	}
+	if c.respond != nil {
+		c.early = openEarly(geminiHost)
 	}
 	model := os.Getenv("VENUS_WHISPER_MODEL")
 	if model == "" {

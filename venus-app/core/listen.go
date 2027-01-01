@@ -574,9 +574,12 @@ func (p *panel) listenTo(w http.ResponseWriter, r *http.Request, _ *session) {
 	tell(map[string]any{"done": true})
 }
 
-// prepareFor connects to the voice that will answer these words, while they are
-// still being said. Quick commands leave no time for that afterwards.
+// prepareFor connects to Gemini and to the voice that will answer these words,
+// while they are still being said. Quick commands leave no time for that later.
 func (p *panel) prepareFor(text string) {
+	if p.early != nil && text != "" {
+		p.early()
+	}
 	if _, named := forMommy(text); named {
 		prepare(p.voiceNamed(mommy))
 	} else if text != "" {

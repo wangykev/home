@@ -46,6 +46,7 @@ type panelConfig struct {
 	password string
 	broken   bool // A password was requested but can't be used. Stay locked.
 	respond  responder
+	early    func() // Connects to Gemini while somebody is still talking. May be nil.
 	demo     bool
 	realChat bool  // Demo mode with a real Gemini key.
 	lookups  *live // Prices and web searches, or nil.
@@ -254,7 +255,9 @@ func panelFromEnv() *panel {
 		ok = false
 	}
 	c.password, c.broken = password, !ok
-	c.respond = geminiFromEnv()
+	if c.respond = geminiFromEnv(); c.respond != nil {
+		c.early = openEarly(geminiHost)
+	}
 	c.lookups = liveFromEnv()
 	c.hears = earsForVoice()
 	c.lobby = lobbyFromEnv()

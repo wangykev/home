@@ -55,6 +55,8 @@ function speakAloud(text, more, voice, who) {
   });
 }
 
+const FIRST = .12 * RATE * 2; // Bytes.
+
 // playSpeech returns false if nothing was heard, so another voice can say it.
 async function playSpeech(text, gen, voice, who) {
   openSpeaker();
@@ -62,15 +64,23 @@ async function playSpeech(text, gen, voice, who) {
   if (speaker.ctx.state !== 'running') return false; // Not allowed before a click.
   voice ||= voiceFor(text, who);
   speaker.abort = voice.stop;
-  let played = false, odd = null;
+  let played = false, odd = null, early = [], held = 0;
   try {
     const res = await voice.res;
     if (!res.ok) return false;
     const reader = res.body.getReader();
-    for (;;) {
+    for (let over = false; !over;) {
       const { value, done } = await reader.read();
-      if (done || gen !== speaker.gen) break;
+      if (gen !== speaker.gen) break;
+      over = done;
       let bytes = value;
+      if (!played) { // Enough to play without a gap while the rest comes.
+        if (value) { early.push(value); held += value.length; }
+        if (!held || !done && held < FIRST) continue;
+        bytes = new Uint8Array(await new Blob(early).arrayBuffer());
+        early = [];
+        if (gen !== speaker.gen) break;
+      } else if (done) break;
       if (odd !== null) { bytes = new Uint8Array(value.length + 1); bytes[0] = odd; bytes.set(value, 1); }
       odd = bytes.length % 2 ? bytes[bytes.length - 1] : null;
       const count = bytes.length >> 1;
@@ -80,7 +90,7 @@ async function playSpeech(text, gen, voice, who) {
       const node = speaker.ctx.createBufferSource();
       node.buffer = buffer;
       node.connect(speaker.ctx.destination);
-      const at = Math.max(speaker.ctx.currentTime + .12, speaker.end);
+      const at = Math.max(speaker.ctx.currentTime + (played ? .12 : .05), speaker.end);
       node.start(at);
       speaker.end = at + buffer.duration;
       speaker.nodes.add(node);
@@ -154,7 +164,7 @@ const carry = { first: '', last: 0, until: 0, peak: 0, since: 0, judging: false,
 
 const mayCarry = () => !!asking && !!carry.first && !speaking();
 const carrying = () => (carry.judging || !!turnBuffer.frames || !!live?.going) && Date.now() - carry.since < 8000
-  || Date.now() < carry.until && turnBuffer.recent.filter(Boolean).length > 1; // The start of a word.
+  || Date.now() < carry.until && (live?.first ? live.recent : turnBuffer.recent).filter(Boolean).length > 1; // The start of a word.
 
 // heldBack waits until it is clear that they have nothing to add. It returns
 // false if they did, so this answer isn't needed.
@@ -197,7 +207,7 @@ let live = null;
 
 function goLive(frames) {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/listen`);
-  const mine = live = { ws, frames: [], first: '', going: false, peak: 0, crowd: false };
+  const mine = live = { ws, frames: [], first: '', going: false, peak: 0, recent: [], crowd: false };
   ws.onopen = () => { for (const f of mine.frames) ws.send(f); };
   ws.onclose = () => {
     if (live !== mine) return;
@@ -210,6 +220,8 @@ function goLive(frames) {
 
 function feedLive(pcm, level = 0) {
   live.peak = Math.max(level, live.peak);
+  live.recent.push(!!live.first && level > Math.max(.008, live.peak * .3)); // Core takes longer to be sure.
+  if (live.recent.length > 6) live.recent.shift();
   live.frames.push(pcm);
   if (live.ws.readyState === WebSocket.OPEN) live.ws.send(pcm);
 }
