@@ -875,7 +875,7 @@ also uses a slightly shortened copy of her voice, which wastes less time on sile
 changes, from `1` to `1.5`.
 
 Core connects to ElevenLabs as soon as you stop talking and both voices make every answer.
-If Jessica fails or isn't heard within 0.21 seconds, Eve says all of it, or whichever of them
+If Jessica fails or isn't heard within 0.5 seconds, Eve says all of it, or whichever of them
 is ready first. Jessica is still asked for every answer, so she returns when the Wi-Fi or
 credits do. When ElevenLabs itself says three times in a row that her voice is gone, Core
 stops asking and only Eve speaks until Core restarts. Core's log says when Eve answered

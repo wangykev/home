@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -409,5 +410,49 @@ func TestListenNeedsThisSite(t *testing.T) {
 		if w.Code != c.want {
 			t.Errorf("%s: %d, not %d", c.origin, w.Code, c.want)
 		}
+	}
+}
+
+// readied counts how often a voice was told to get ready.
+type readied struct {
+	slowVoice
+	times atomic.Int32
+}
+
+func (v *readied) prepare() { v.times.Add(1) }
+
+// Without this, Jessica starts 0.1 seconds later after every quick command.
+func TestVoiceGetsReadyWhileYouTalk(t *testing.T) {
+	stream := &fakeStream{out: make(chan earEvent, 8)}
+	usual, other := &readied{}, &readied{}
+	p := newPanel(panelConfig{hears: &liveEars{name: "Google", steady: time.Hour, open: func(context.Context) (earStream, error) { return stream, nil }}})
+	p.mouth, p.mommy = usual, other
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.listenTo(w, r, nil) }))
+	defer server.Close()
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Origin": {server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	soFar := func(text string) {
+		t.Helper()
+		stream.out <- earEvent{text: text}
+		c.WriteMessage(websocket.BinaryMessage, make([]byte, frameBytes))
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			var m map[string]any
+			if err := c.ReadJSON(&m); err != nil {
+				t.Fatal(err)
+			}
+			if m["so_far"] == text {
+				return
+			}
+		}
+	}
+	if soFar("Turn off"); usual.times.Load() == 0 || other.times.Load() != 0 {
+		t.Errorf("got ready %d and %d times", usual.times.Load(), other.times.Load())
+	}
+	if soFar("Mommy, turn off"); other.times.Load() == 0 {
+		t.Error("the other voice didn't get ready")
 	}
 }

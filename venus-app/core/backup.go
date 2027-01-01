@@ -10,8 +10,9 @@ import (
 )
 
 // jessicaBy is how long the online voice has to be heard before Eve answers.
-// Most answers took 0.11 to 0.18 seconds on 2026-12-31.
-const jessicaBy = 210 * time.Millisecond
+// On 2027-01-01, answers took 0.13 to 0.16 seconds once connected, and 0.20 to
+// 0.27 when typed commands left no time for that. A few took up to 0.71.
+const jessicaBy = 500 * time.Millisecond
 
 // goneInRow is how many times in a row ElevenLabs must say the voice is gone
 // before only the backup speaks. Slow answers, lost Wi-Fi, a bad key and spent

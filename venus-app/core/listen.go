@@ -551,7 +551,10 @@ func (p *panel) listenTo(w http.ResponseWriter, r *http.Request, _ *session) {
 		l.backup = func() earStream { return onceEars(ctx, p.ears) }
 	}
 	first := ""
-	err = l.follow(ctx, frames, func(s string) { tell(map[string]any{"so_far": s}) }, func(s string) {
+	err = l.follow(ctx, frames, func(s string) {
+		p.prepareFor(s)
+		tell(map[string]any{"so_far": s})
+	}, func(s string) {
 		if s = heard(s); first != "" {
 			tell(map[string]any{"whole": s, "second": added(first, s), "ago": l.quiet().Milliseconds()})
 			return
@@ -569,6 +572,16 @@ func (p *panel) listenTo(w http.ResponseWriter, r *http.Request, _ *session) {
 		return
 	}
 	tell(map[string]any{"done": true})
+}
+
+// prepareFor connects to the voice that will answer these words, while they are
+// still being said. Quick commands leave no time for that afterwards.
+func (p *panel) prepareFor(text string) {
+	if _, named := forMommy(text); named {
+		prepare(p.voiceNamed(mommy))
+	} else if text != "" {
+		prepare(p.voiceNow())
+	}
 }
 
 // added is what whole has after first.
