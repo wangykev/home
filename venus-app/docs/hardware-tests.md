@@ -44,6 +44,7 @@ Save each key alone in a file on the Pi, then run `chmod 600 ~/.venus/*`.
 | --- | --- |
 | `~/.venus/gemini.key` | Free-tier Gemini key from [AI Studio](https://aistudio.google.com/apikey) |
 | `~/.venus/elevenlabs.key` | ElevenLabs key with only Text to Speech access |
+| `~/.venus/elevenlabs2.key` | Optional second ElevenLabs key, used when the first is refused or out of credits |
 | `~/.venus/home.key` | Home Assistant access token, made in test 2 |
 
 **Privacy.** What you ask goes to Google as sound, from "Hey Venus" until you have
@@ -116,6 +117,7 @@ mkdir -p data
 export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 export VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key
 export VENUS_ELEVENLABS_KEY_FILE=~/.venus/elevenlabs.key
+export VENUS_ELEVENLABS_BACKUP_KEY_FILE=~/.venus/elevenlabs2.key  # leave out if there is only one key
 export VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"
 export VENUS_HOME_URL=http://127.0.0.1:8123
 export VENUS_HOME_TOKEN_FILE=~/.venus/home.key
