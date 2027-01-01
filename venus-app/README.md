@@ -98,9 +98,16 @@ an answer.
   one to nothing turns it off. Without Gemini, only device and simple board commands work.
 - [Smart Turn](voice/turn/README.md) hears whether a sentence sounds finished.
   Then 0.4 seconds of silence ends it, otherwise 2 to 3 seconds. Words that need
-  more after them, such as “set a timer for”, also make Venus wait. Talking again
+  more after them, such as “set a timer for”, also make Venus wait. A command that is
+  already complete, such as “turn on the kitchen lights”, needs only 0.8 seconds however
+  it sounded, and a complete question 1.2 if it might be over. Talking again
   before then carries on the same sentence. It needs Python 3.11 or newer.
   Without it, 0.8 seconds of silence ends most sentences.
+- You can still add to a request until Venus speaks, at least 1.6 seconds after your
+  last word. “Set a timer for 5 minutes… and 30 seconds” becomes one timer. Words
+  decide the clear cases, and Gemini the rest. What sounds meant for somebody else is ignored.
+- To test both, open the page with `/?turns` at the end. It shows each decision and doesn't
+  answer. **Save results** downloads them with your recordings. Keep that file out of Git.
 - Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
   a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
   of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is

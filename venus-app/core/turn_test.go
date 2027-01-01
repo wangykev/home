@@ -96,6 +96,9 @@ func TestTurnJudge(t *testing.T) {
 	if _, err := j.score(make([]byte, 2)); !errors.Is(err, noTurn) {
 		t.Errorf("crash = %v", err)
 	}
+	if got, err := j.score(make([]byte, 10)); err != nil || got < .09 || *starts != 2 {
+		t.Errorf("after a crash = %v, %v, started %d times", got, err, *starts)
+	}
 	j, starts = helper("broken")
 	for range 3 {
 		if _, err := j.score(make([]byte, 10)); !errors.Is(err, noTurn) {

@@ -182,6 +182,21 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 | g | Hey Venus, turn on the… *(wait a second)* …bedroom light | With Smart Turn, the light turns on. **Try a few more pauses and note any cut-offs.** Without it, you get cut off |
 | h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. No first word is cut off. **Note each `first word … ms after you stopped talking`** |
 
+### Talking over music
+
+Checks whether the ReSpeaker removes music that it plays itself. Stop Voice first. The
+main speakers should be on the ReSpeaker's 3.5 mm jack, at their usual volume. Use a WAV
+file of at least 25 seconds.
+
+```sh
+.venv/bin/python -B voice/cancel.py song.wav
+```
+
+Stay quiet, then talk when it says so. Compare `cancel-test/raw.wav`, which is one bare
+mic, with `cancel-test/cleaned.wav`, which is what Venus hears. Your voice should be
+clear in the second, with little music. If it says `NOT working` on 48 kHz firmware, add
+`--delay -32`. That lasts for one run.
+
 ## 4. Always listening
 
 **The mic stays open the whole time.** Only what follows "Hey Venus" is transcribed.
