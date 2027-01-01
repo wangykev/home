@@ -134,8 +134,10 @@ an answer.
   downloaded the first time. `VENUS_SPEECH=elevenlabs` uses ElevenLabs instead.
   With neither, the browser's own voice reads answers. The model and voices are
   by Kyutai, licensed CC BY 4.0. Voices from other sets can have other licenses.
-- The room resets when Core stops. Welcoming guests at the door is a Home
-  Assistant automation, so it doesn't run here.
+- Guests are welcomed on the board, as at home. Type a name under **Front door** and let
+  them in, then press **Open the door** within 10 minutes. It shows `WELCOME ALEX` for 2
+  minutes, and anyone who comes in while the door is open joins it. Welcomes are shown once.
+- The room resets when Core stops.
 
 ## Web panel
 

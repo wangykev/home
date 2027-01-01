@@ -282,6 +282,7 @@ func (p *panel) notice() {
 		n.musicOff++
 	}
 	is["music off"] = n.musicOff == 3
+	p.welcome(d.Open, is["door open"])
 	n.known, n.door, n.tv, n.music = true, d, tv, music
 	p.happen(func(x plan) bool { return is[x.After] || x.After == "song" && title != "" && title != x.Song })
 

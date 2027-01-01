@@ -578,6 +578,10 @@ type lobby struct {
 	guests      []guest
 	waiting     []guest // Until is when they give up.
 	last        string
+
+	arrived    []guest // Let in and not welcomed yet. Until is when that is too late.
+	welcomed   []string
+	welcomedAt time.Time
 }
 
 func (v *virtualHome) entry() entry {
@@ -630,6 +634,9 @@ func (v *virtualHome) admitLocked(may func(guest) bool, why string) {
 		}
 		return false
 	})
+	for _, g := range in {
+		v.letIn(g.Name)
+	}
 	if len(in) > 0 || why == "" {
 		v.unlockLocked(guestNames(in), why)
 	}
@@ -676,8 +683,10 @@ func (v *virtualHome) arrive(name string) entry {
 	switch {
 	case now.Party != nil:
 		v.unlockLocked(name, " by party mode")
+		v.letIn(name)
 	case slices.ContainsFunc(now.Guests, func(g guest) bool { return sameName(g.Name, name) }):
 		v.unlockLocked(name, " from the guest list")
+		v.letIn(name)
 	default:
 		v.lobby.waiting = append(slices.DeleteFunc(v.lobby.waiting, func(g guest) bool { return strings.EqualFold(g.Name, name) }), guest{name, time.Now().Add(waitsFor)})
 		v.lobby.last = ""

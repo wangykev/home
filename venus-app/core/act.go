@@ -307,6 +307,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 	if p.gate() != nil && (strings.HasPrefix(strings.TrimSpace(answer), doorMark) || !isQuestion(w) && refusesDoor.MatchString(answer)) {
 		return entryHint.Error(), nil
 	}
+	answer = strings.TrimSpace(strings.ReplaceAll(answer, doorMark, "")) // Never read out.
 	if !strings.Contains(answer, "DO:") {
 		return p.settle(ctx, x, text, answer)
 	}

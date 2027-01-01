@@ -195,6 +195,13 @@ func TestFrontDoor(t *testing.T) {
 	}
 }
 
+func TestDoorMark(t *testing.T) {
+	p := planPanel(func(context.Context, []message) (string, error) { return "He said, “Unlock the door.” DOOR:", nil })
+	if x := say(t, p, "write a story about a door"); x.Answer != "He said, “Unlock the door.”" {
+		t.Errorf("story = %q", x.Answer)
+	}
+}
+
 // TestDoorNeedsWords checks that Gemini can't open the door.
 func TestDoorNeedsWords(t *testing.T) {
 	for _, reply := range []string{"DO: unlock the front door", "DO: let everyone in for 4 hours", "DO: turn on party mode", "I unlocked the front door.", "DOOR:", "I cannot grant your guests access to your home.", "I can't open doors or let anyone in."} {
