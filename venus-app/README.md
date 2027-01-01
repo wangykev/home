@@ -821,7 +821,7 @@ it. Run `bash voice/get-voice.sh` in the Pi folder once, which downloads about 4
 start Core with `VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"`. She gets the first phrase by
 itself, so she starts sooner, and makes the rest while she talks (`core/pieces.go`). Core
 also uses a slightly shortened copy of her voice, which wastes less time on silence
-(`core/quickvoice.go`). She plays 10% faster than she's made, which `VENUS_LOCAL_SPEED`
+(`core/quickvoice.go`). She plays 8% faster than she's made, which `VENUS_LOCAL_SPEED`
 changes, from `1` to `1.5`.
 
 `VENUS_SPEECH=elevenlabs` uses only ElevenLabs. With `VENUS_SPEECH=both`, Core connects to
@@ -926,6 +926,18 @@ Voice already works. It copies the Whisper build, the wake model and your settin
 python3 voice_update.py --from /path/to/that/folder
 ```
 
+Then set up Smart Turn, which later updates keep:
+
+```sh
+bash ~/venus-voice/current/voice/get-turn.sh
+systemctl --user restart venus-listen
+```
+
+It hears whether you've finished. 0.4 seconds of quiet then ends the request, or 1.5
+seconds if you sound unfinished. Without it, or if it's slow, 0.7 seconds always does.
+Whisper starts as soon as you sound finished, and starts over if you go on.
+[How long each step takes](docs/latency.md) is measured.
+
 After that, update Core, then run
 
 ```sh
@@ -969,7 +981,7 @@ use the printed `cd` command, then run
 3. Wait for `IDLE`. Ordinary speech should now be ignored until “Hey Venus”.
 
 Use `--follow-up-seconds 12` to extend the window, or leave it out to disable it.
-Add `--silence-ms 500` for shorter pauses or `--ring` for LED feedback.
+Add `--silence-ms 500` for a fixed pause without Smart Turn, or `--ring` for LED feedback.
 The mic stays open for the timed run. Ctrl+C stops it early. Only completed
 turns go to local Whisper. Audio stays in RAM and transcripts appear in
 the terminal. There are no spoken replies, Core calls or device commands.

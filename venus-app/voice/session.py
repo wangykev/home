@@ -13,6 +13,7 @@ import yaml
 from core_link import BATCH, connected
 from main import CaptureBuffer, FRAMES_PER_SECOND, WINDOW, WINDOW_MS, capture
 from meter import SpeechDetector, swatch
+import pause
 from playback import DEFAULT_SPEAKER
 from ring import session_ring
 from voice_config import default_config, settings, validate_conversation, validate_speech
@@ -22,11 +23,17 @@ from wake import Detector, load_model
 class Conversation:
     """Advance on captured audio time. Only a matching reply can open follow-up."""
 
-    def __init__(self, config, detector, on_audio, notify, link=None):
+    def __init__(self, config, detector, on_audio, notify, link=None, *, judge=None, guess=None):
         self.config = config
         self.detector = detector
         self.on_audio = on_audio
         self.notify = notify
+        self.judge = judge  # Hears whether a pause ends the request. None leaves it to the timer.
+        self.guess = guess  # Gets the request so far when it sounds finished, and None if it goes on.
+        self.draft = None  # Its words, once they are ready.
+        self.verdict = None
+        self.guessed = False
+        self.paused = 0  # Quiet before the last request ended, in ms.
         self.link = link
         self.channel = link.channel if link else None
         self.sent = 0
@@ -50,10 +57,46 @@ class Conversation:
     def cancel(self, reason):
         if self.channel and self.turn and not self.acknowledged:
             self.channel.send(self.turn, "cancel", reason=reason)
+        self._resumed()
         self.pcm.clear()
         self.buffer.reset()
         self.turn = self.speech = None
         self._enter("IDLE", reason)
+
+    def _resumed(self):
+        """Forget what the last pause sounded like."""
+        self.verdict = self.draft = None
+        if self.guessed:
+            self.guessed = False
+            self.guess(None)
+
+    def _pause(self):
+        """Settle how long this pause may last. The timer stands until there's a verdict."""
+        activity = self.speech.activity
+        self.paused = activity.quiet_ms + WINDOW_MS
+        if self.judge is None:
+            return
+        if activity.quiet_ms == pause.ASK_MS:
+            self.verdict = self.judge.ask(self.pcm)
+        if self.draft and self.draft.done():
+            # The words were needed anyway, so reading them first costs no time.
+            draft, self.draft = self.draft, None
+            if draft.exception() or not pause.goes_on(draft.result()[0]):
+                activity.timeout = pause.FINISHED_MS
+        if self.verdict is None or not self.verdict.done():
+            return
+        verdict, self.verdict = self.verdict, None
+        if verdict.exception():
+            return
+        if verdict.result() < pause.FINISHED:
+            activity.timeout = pause.UNSURE_MS
+            return
+        activity.timeout = pause.FINISHED_MS
+        if self.guess:
+            self.guessed = True
+            self.draft = self.guess(bytes(self.pcm))
+            if self.draft:
+                activity.timeout = pause.UNSURE_MS  # Until they are.
 
     def gap(self):
         self.cancel("capture gap")
@@ -153,6 +196,11 @@ class Conversation:
             self._enter("CAPTURING", "follow-up" if follow else "wake word")
         else:
             self.pcm.extend(frame)
+            if activity == "PAUSE":
+                self._pause()
+            elif activity == "SPEECH":
+                self._resumed()
+                self.speech.activity.timeout = self.speech.timeout
 
         if self.sent + len(self.pcm) >= self.limit * WINDOW.size:
             self.cancel("capture limit")
@@ -168,7 +216,9 @@ class Conversation:
             if self.channel:
                 self.channel.send(self.turn, "audio_end")
             else:
+                self.guessed = False  # It was right.
                 self.on_audio(self.turn, bytes(self.pcm))
+            self.verdict = self.draft = None
             self.pcm.clear()
             self.buffer.reset()
             self.speech = None
@@ -176,7 +226,7 @@ class Conversation:
             self._enter("THINKING", "speech ended")
 
 
-def run(config, detector, seconds, show=None, link=None, whisper=None):
+def run(config, detector, seconds, show=None, link=None, whisper=None, judge=None):
     def notify(state, reason):
         if show is not None:
             show(state.lower())
@@ -187,7 +237,8 @@ def run(config, detector, seconds, show=None, link=None, whisper=None):
     def discard(turn, pcm):
         print(f"       END        {len(pcm) // WINDOW.size * WINDOW_MS} ms discarded", flush=True)
 
-    session = Conversation(config, detector, whisper.submit if whisper else discard, notify, link)
+    session = Conversation(config, detector, whisper.submit if whisper else discard, notify, link,
+                           judge=judge, guess=whisper.guess if whisper else None)
     mode = "active speech to Core" if link else "RAM only"
     output = "local Whisper · terminal text only" if whisper else "silent mock reply"
     if whisper and (whisper.chat or whisper.link):
@@ -290,8 +341,11 @@ def main():
                     speaker=None if args.speaker == "none" else args.speaker,
                     # Core may wait 20 s for its turn, then search or write a recipe for 45 s.
                     patience=70 if args.venus else 18, always=args.always, ring=args.venus)
-            with recognition as whisper, connection as link, lights as show:
-                return run(config, detector, args.seconds, show, link=link, whisper=whisper)
+            # Your own --silence-ms is a fixed pause. Development Core streams instead.
+            ear = None if args.core or args.silence_ms is not None else pause.judge()
+            with (closing(ear) if ear else nullcontext(), recognition as whisper,
+                  connection as link, lights as show):
+                return run(config, detector, args.seconds, show, link=link, whisper=whisper, judge=ear)
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, ValueError, yaml.YAMLError) as error:

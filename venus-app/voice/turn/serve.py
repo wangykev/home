@@ -11,7 +11,7 @@ from detect import RATE, WINDOW, SmartTurn
 
 
 def main():
-    judge = SmartTurn(threads=4)
+    judge = SmartTurn(threads=2)
     judge(np.zeros(RATE))  # The first run is slower.
     print("ready", flush=True)
     while head := sys.stdin.buffer.read(4):

@@ -150,3 +150,12 @@ def test_always_on_link_waits_for_core_and_its_voice(monkeypatch, capsys):
     asyncio.run(asyncio.wait_for(link.run(), 2))
     assert hellos == [["text", "tts"]] * 2 and spoken == [False, True]
     assert capsys.readouterr().out.count("ConnectionRefusedError") == 1
+
+
+def test_reset_drops_the_queue_but_not_a_finished_answer():
+    channel = wire.Channel()
+    channel.send("1", "heard")
+    channel.send("1", "played", times={"word": 5})
+    channel.send(None, "reset")
+    assert [json.loads(channel.take())["type"] for _ in range(2)] == ["played", "reset"]
+    assert channel.take() is None

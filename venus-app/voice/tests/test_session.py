@@ -394,7 +394,11 @@ def test_follow_up_opens_only_after_playback(spoken):
     sound.over = True
     r.whisper.feed(r.s, QUIET)
     assert r.s.state == "FOLLOW_UP"
-    assert json.loads(r.wire.take()) == {"type": "played", "session_id": r.turn}
+    played = json.loads(r.wire.take())
+    times = played.pop("times")
+    assert played == {"type": "played", "session_id": r.turn}
+    assert times["pause"] == 120 and times["whisper"] == 100
+    assert 0 <= times["text"] <= times["answer"] <= times["sound"] <= times["playing"] <= times["word"]
 
 
 @pytest.mark.parametrize("problem", ["credit", "speaker", "stall"])

@@ -210,6 +210,9 @@ func (s *pocketSpeech) Synthesize(ctx context.Context, text string) (io.ReadClos
 }
 
 func (s *pocketSpeech) piece(ctx context.Context, text string) (io.ReadCloser, error) {
+	clock := timelineOf(ctx)
+	name := clock.next("eve")
+	clock.mark(name + " asked")
 	res, err := s.ask(ctx, text)
 	if err != nil && ctx.Err() == nil {
 		if err = s.ready(ctx); err == nil {
@@ -230,11 +233,12 @@ func (s *pocketSpeech) piece(ctx context.Context, text string) (io.ReadCloser, e
 		res.Body.Close()
 		return nil, localVoiceFailed
 	}
+	clock.mark(name + " first sound")
 	var sound io.ReadCloser = &slower{from: body, close: res.Body.Close}
 	if s.speed > 1 {
 		sound = &sped{ReadCloser: sound, tempo: tempo{speed: s.speed}}
 	}
-	return trim(sound, pauseAfter(text)), nil
+	return markFirst(clock, name+" first word", trim(sound, pauseAfter(text))), nil
 }
 
 // skipHeader reads up to the sound in a WAV stream of mono S16_LE at 24 kHz.

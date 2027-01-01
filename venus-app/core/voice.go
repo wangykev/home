@@ -169,6 +169,7 @@ func voiceHandler(token string, recognize transcriber, watch ...func(state strin
 // coreVoice serves the real Voice. Its hello says whether it sends finished
 // transcripts, which the panel answers like typed questions, or only PCM.
 func coreVoice(token string, p *panel, recognize transcriber, speech speechSynthesizer) http.HandlerFunc {
+	times := latencyFromEnv()
 	return voiceSocket(token, func(c *websocket.Conn) {
 		c.SetReadDeadline(time.Now().Add(3 * time.Second))
 		kind, first, err := c.ReadMessage()
@@ -177,7 +178,7 @@ func coreVoice(token string, p *panel, recognize transcriber, speech speechSynth
 		}
 		var hello struct{ Capabilities []string }
 		if kind == websocket.TextMessage && json.Unmarshal(first, &hello) == nil && slices.Contains(hello.Capabilities, "text") {
-			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.hub.setVoice, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }})
+			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.hub.setVoice, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }, times: times})
 			return
 		}
 		servePCM(c, &received{kind, first}, recognize, p.hub.setVoice)

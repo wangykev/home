@@ -66,7 +66,7 @@ func TestSpokenQuestions(t *testing.T) {
 		t.Helper()
 		turns++
 		id := fmt.Sprintf("%032x", turns)
-		c.WriteJSON(chatEvent{"ask", id, reason, text})
+		c.WriteJSON(chatEvent{Type: "ask", ID: id, Reason: reason, Text: text})
 		var done struct {
 			Type, Answer string
 			Speech       bool
@@ -202,7 +202,7 @@ func TestTimerRingsOnVoice(t *testing.T) {
 		if m := next(c); m["type"] != "ringing" || m["on"] != true {
 			t.Fatal("no ring", m)
 		}
-		c.WriteJSON(chatEvent{"ask", fmt.Sprintf("%032x", i+1), "wake_word", said})
+		c.WriteJSON(chatEvent{Type: "ask", ID: fmt.Sprintf("%032x", i+1), Reason: "wake_word", Text: said})
 		if m := next(c); m["type"] != "ringing" || m["on"] != false {
 			t.Fatalf("%q didn't stop it: %v", said, m)
 		}
@@ -221,7 +221,7 @@ func TestTimerRingsOnVoice(t *testing.T) {
 	c, _ = join("text")
 	defer c.Close()
 	time.Sleep(2 * ringCheck)
-	c.WriteJSON(chatEvent{"ask", fmt.Sprintf("%032x", 9), "wake_word", "stop"})
+	c.WriteJSON(chatEvent{Type: "ask", ID: fmt.Sprintf("%032x", 9), Reason: "wake_word", Text: "stop"})
 	if m := next(c); m["type"] != "done" {
 		t.Error("told an older Voice", m)
 	}

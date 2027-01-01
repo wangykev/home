@@ -59,7 +59,8 @@ class Channel:
             if self.failed:
                 return
             if kind == "reset":
-                self.pending.clear()
+                # A finished answer still counts, and carries its timings.
+                self.pending = deque(item for item in self.pending if item[1] == "played")
                 self.turn = self.reply = self.speech_end = None
                 self.speech.clear()
             elif kind in ("wake", "ask"):

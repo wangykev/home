@@ -44,7 +44,7 @@ type elevenLabs struct {
 // Both voices play a bit quicker than they speak by themselves.
 const (
 	jessicaSpeed = 1.11
-	eveSpeed     = 1.1
+	eveSpeed     = 1.08
 )
 
 func speedFromEnv(variable string, usual float64) float64 {

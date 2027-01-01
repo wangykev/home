@@ -1,0 +1,13 @@
+{"about": {"date": "2026-12-31", "machine": "x86_64", "mic_block_ms": 20, "ending": "Smart Turn", "eve_speed": 3.15}}
+{"pause": "Set a timer for | ten minutes.", "cut_short": true}
+{"pause": "What's the weather | in San Francisco?", "cut_short": true}
+{"pause": "Remind me to | call the dentist tomorrow.", "cut_short": false}
+{"pause": "What is the capital | of Australia?", "cut_short": false}
+{"pause": "Can you | tell me a short joke?", "cut_short": true}
+{"pause": "Who painted | the Mona Lisa?", "cut_short": true}
+{"pause": "What should I cook with | chicken and rice?", "cut_short": false}
+{"pause": "Turn off the lights | and lock the front door.", "cut_short": true}
+{"pause": "How many ounces are | in a cup?", "cut_short": false}
+{"pause": "How far away | is the moon?", "cut_short": false}
+{"pause": "What time is it | in Tokyo?", "cut_short": true}
+{"pause": "Put the word | dinner on the board.", "cut_short": false}

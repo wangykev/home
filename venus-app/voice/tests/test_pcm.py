@@ -103,6 +103,7 @@ def test_foreground_pipe_and_cleanup(monkeypatch, capsys):
         assert cmd[0] == "arecord" and "--fatal-errors" in cmd
         expected = {"-D": "fake", "-t": "raw", "-f": "S16_LE",
                     "-r": "16000", "-c": "2", "-s": "64000"}
+        assert "--period-time=20000" in cmd and "--buffer-time=500000" in cmd
         assert {flag: cmd[cmd.index(flag) + 1] for flag in expected} == expected
         script = ("import sys, time; sys.stdout.buffer.write(b'\\x01\\x00\\x00\\x80'*64000); "
                   "sys.stdout.flush(); time.sleep(10)")

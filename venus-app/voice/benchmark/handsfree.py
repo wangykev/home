@@ -3,7 +3,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import sys
-from time import monotonic
+from time import monotonic, time
+
+from playback import Heard
 
 from .tune import recognize, resident
 
@@ -27,17 +29,48 @@ class HandsFree:
         self.active = False
         self.decode = submit
         self.pending = None
+        self.early = None  # A decode that began before the request was sure to be over.
         self.turn = None
         self.stopped = 0  # When the last request ended, after its closing pause.
         self.transcripts = 0
+        self.times = {}  # Milliseconds since the last request ended. Core saves them.
+        self.heard = Heard()
+
+    def mark(self, name, at=None):
+        self.times[name] = round(1000 * ((monotonic() if at is None else at) - self.stopped), 1)
+
+    def start(self, pcm):
+        began = monotonic()
+        decode = self.decode(pcm)
+        decode.began, decode.ended = began, None
+        decode.add_done_callback(lambda done: setattr(done, "ended", monotonic()))
+        return decode
+
+    def guess(self, pcm):
+        """The request sounds finished, so begin, and return the decode if Whisper is free.
+
+        None means it went on after all.
+        """
+        if pcm is None:
+            if self.early and self.early.done():
+                self.early = None
+            elif self.early:
+                self.early.dropped = True  # Whisper can't stop halfway.
+        elif self.early is None or self.early.done():
+            self.early = self.start(pcm)
+            return self.early
+        return None
 
     def submit(self, turn, pcm):
         if self.pending is not None:
             raise RuntimeError("Previous transcription still running")
         self.turn = turn
         self.stopped = monotonic()
+        self.times = {"began": round(1000 * time(), 1)}
+        self.heard = Heard()
         self.deadline = self.stopped + 45
-        self.pending = self.decode(pcm)
+        early, self.early = self.early, None
+        self.pending = self.start(pcm) if early is None or getattr(early, "dropped", False) else early
         if self.chat:
             self.chat.send(turn, "heard")  # Core gets its voice ready meanwhile.
 
@@ -113,8 +146,8 @@ class HandsFree:
             if monotonic() >= self.deadline:
                 raise TimeoutError("Local Whisper timed out")
             return
-        text, delay, _, _ = self.pending.result()
-        self.pending = None
+        decode, self.pending = self.pending, None
+        text, delay, _, _ = decode.result()
         if session.turn != self.turn or session.state != "THINKING":
             return
         if not text or not text.isprintable() or len(text.encode()) > 2048:
@@ -125,6 +158,11 @@ class HandsFree:
         if self.chat is None:
             session.finish_turn()
             return
+        self.times["pause"] = session.paused
+        self.times["whisper"] = round(delay, 1)
+        self.times["head_start"] = round(max(0, 1000 * (self.stopped - decode.began)), 1)
+        self.mark("text")
+        self.mark("ready", max(self.stopped, decode.ended or monotonic()))
         self.active = True
         self.awaiting = session.turn
         self.deadline = monotonic() + self.patience
@@ -143,6 +181,7 @@ class HandsFree:
             session.cancel("Core took too long")
             return
         self.awaiting = None
+        self.mark("answer")
         answer = reply.get("answer")
         if reply["type"] != "done" or not isinstance(answer, str) or not answer.isprintable() or not answer:
             session.cancel(reply.get("reason", "Core cancelled"))
@@ -163,6 +202,14 @@ class HandsFree:
         self.sound = None
         self.speaking = False
 
+    def first_word(self):
+        if self.heard.word is None:
+            return
+        self.mark("playing", self.heard.started)
+        self.mark("word", self.heard.word)
+        total = self.times.get("pause", 0) + self.times["word"]
+        print(f"       VOICE      first word {total:.0f} ms after you stopped talking", flush=True)
+
     def speak(self, session, frame):
         """Pass audio on as it arrives. The answer is already on screen if this fails."""
         session.feed(frame, draining=True)  # Venus must not hear herself.
@@ -174,17 +221,22 @@ class HandsFree:
                     self.sound = self.play()
                 except OSError as error:
                     problem = f"could not open the speaker ({type(error).__name__})"
-                pause = session.config["speech"]["silence_timeout_ms"]
-                total = pause + 1000 * (monotonic() - self.stopped)
-                print(f"       VOICE      first audio after {1000 * (monotonic() - self.asked):.0f} ms"
-                      f"  ·  {total:.0f} ms since you stopped talking", flush=True)
+                self.mark("sound")
             if self.sound:
                 self.sound.feed(pcm)
+            silent = self.heard.word is None
+            self.heard.feed(pcm, monotonic())
+            if silent:
+                self.first_word()
             self.received += len(pcm)
         if end and not self.ended:
             self.ended = True
             if end.get("reason"):
                 print(f"       VOICE      stopped: {end['reason']}", flush=True)
+            silent = self.heard.word is None
+            self.heard.finish(monotonic())
+            if silent:
+                self.first_word()
             if self.sound:
                 self.sound.finish()
         if self.sound and self.sound.done() and self.sound.failed:
@@ -197,7 +249,10 @@ class HandsFree:
         elif not self.ended or (self.sound and not self.sound.done()):
             return
         self.hush()
-        self.chat.send(session.turn, "played")
+        if self.heard.started is not None:
+            self.times["gap"] = round(1000 * max(self.heard.gaps, default=0), 1)
+            self.times["gaps"] = len(self.heard.gaps)
+        self.chat.send(session.turn, "played", times=self.times)
         session.playback_done(session.turn)
 
 

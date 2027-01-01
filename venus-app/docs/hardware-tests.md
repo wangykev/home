@@ -156,7 +156,15 @@ It should be plugged into the ReSpeaker. Nothing else may be using the mic.
 Both should sound clean. The player now starts after 0.12 seconds of sound instead of
 half a second, so listen for clicks or a stutter at the start.
 
-Then open the mic for a minute at a time.
+Set up Smart Turn once. It hears whether you've finished, so Venus answers after 0.4
+seconds of quiet instead of 0.7, and waits longer when you stop mid-sentence.
+
+```sh
+bash voice/get-turn.sh
+```
+
+Then open the mic for a minute at a time. If it says `Smart Turn isn't installed` or
+`Capture interrupted`, note that.
 
 ```sh
 export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
@@ -171,8 +179,8 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 | d | Hey Venus, set a timer for twenty seconds | It chimes when done. "Hey Venus, stop" ends the chime |
 | e | Talk normally after an answer, without "Hey Venus" | Venus ignores you |
 | f | Say "Hey Venus" ten times from across the room | Count how many it hears |
-| g | Hey Venus, turn on the… *(wait a second)* …bedroom light | **It should cut you off.** Live Voice still ends a request after 700 ms of quiet. Test 5 is about fixing this |
-| h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. No first word is cut off. **Note each `ms since you stopped talking`** |
+| g | Hey Venus, turn on the… *(wait a second)* …bedroom light | With Smart Turn, the light turns on. **Try a few more pauses and note any cut-offs.** Without it, you get cut off |
+| h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. No first word is cut off. **Note each `first word … ms after you stopped talking`** |
 
 ## 4. Always listening
 
@@ -281,7 +289,11 @@ Merging publishes a release. The Pi changes only when you update it. This needs 
 
    ```sh
    python3 voice_update.py --from /mnt/data/venus-dev/speech-bench.XXXXXXXX/gemini.XXXXXXXX
+   bash ~/venus-voice/current/voice/get-turn.sh
+   systemctl --user restart venus-listen
    ```
+
+   The last two lines set up Smart Turn. Updates keep it.
 
 | | Do | Expect |
 | --- | --- | --- |
@@ -334,7 +346,7 @@ personal you said. Send full terminal output to Kevin privately.
 | 3e Ignores other talk | | |
 | 3f Wakes out of 10 | | |
 | 3g Pause cuts you off | | |
-| 3h Long answers: ms since you stopped talking, and any gaps | | |
+| 3h Long answers: ms after you stopped talking, and any gaps | | |
 | 4a Core restart | | |
 | 4b Hours on, and false wakes | | |
 | 4c Reboot | | |
