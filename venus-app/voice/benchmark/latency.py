@@ -1,12 +1,12 @@
 """Time every step between the end of a spoken question and Venus's first word.
 
-    python -m benchmark.latency --core ../build/venus-core --speech ../build/speech
-    python -m benchmark.latency --report /var/lib/venus-core/latency.jsonl
+    PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --save pi.jsonl
+    PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --report data/latency.jsonl
 
 The first asks 10 questions aloud, without a mic or speaker. Everything between is
 real: when Voice decides you've finished, Whisper, Core, Gemini and Eve. The lights
 and board are pretend. The second sums up real use, which Core saves by itself.
-Run both from voice/.
+Run both in the folder that has warm and venus-core.
 """
 
 import argparse
@@ -236,9 +236,11 @@ def say(text):
 def core(program, speech, saved):
     token = secrets.token_hex(32)
     os.environ |= {"VENUS_VOICE_TOKEN": token, "VENUS_CORE_WS": f"ws://127.0.0.1:{PORT}/ws/voice"}
-    env = os.environ | {"VENUS_LISTEN_ADDR": f"127.0.0.1:{PORT}", "VENUS_LOCAL_SPEECH_DIR": str(speech),
+    # Nothing real: no saved timers, other devices, or Home Assistant.
+    real = ("VENUS_DATA_DIR", "STATE_DIRECTORY", "VENUS_WEB_ADDR", "VENUS_HOME_URL", "VENUS_HOME_TOKEN_FILE", "VENUS_LOCAL_VOICE")
+    env = {k: v for k, v in os.environ.items() if k not in real} | {"VENUS_LISTEN_ADDR": f"127.0.0.1:{PORT}", "VENUS_LOCAL_SPEECH_DIR": str(speech),
                         "VENUS_SPEECH": "local", "VENUS_LATENCY_FILE": str(saved)}
-    with subprocess.Popen([str(program), "--demo"], env=env, stderr=subprocess.DEVNULL) as child:
+    with subprocess.Popen([str(program.resolve()), "--demo"], env=env, stderr=subprocess.DEVNULL) as child:
         try:
             for url in (f"http://127.0.0.1:{PORT}/health", EVE + "/health"):
                 end = monotonic() + 60
@@ -286,9 +288,9 @@ def run(args, saved):
     from core_link import connected
     import pause
     from session import Conversation
-    from voice_config import settings
+    from voice_config import default_config, settings
 
-    config = settings(Path("voice.example.yaml"))
+    config = settings(default_config())
     ear = None if args.timer else pause.judge()
     if ear is None and not args.timer:
         raise RuntimeError("Run voice/get-turn.sh first, or add --timer")
@@ -316,7 +318,7 @@ def run(args, saved):
                 continue
             turns = []
             session = Conversation(config, Wake(), lambda *turn: turns.append(turn), lambda *_: None, judge=ear,
-                                   guess=HandsFree(hands.decode).guess)
+                                   guess=HandsFree(hands.decode, link.channel).guess)
             cuts.append({"pause": phrase, "cut_short": cut_short(sides, session, turns, args.mic_block)})
     records = [r for r in read(saved) if (r.get("voice") or {}).get("began") in spoke]
     for r in records:
@@ -332,8 +334,8 @@ def run(args, saved):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--report", type=Path, help="only sum up a saved file")
-    parser.add_argument("--core", type=Path, help="the Core program")
-    parser.add_argument("--speech", type=Path, help="the folder get-voice.sh made")
+    parser.add_argument("--core", type=Path, default=Path("venus-core"), help="the Core program")
+    parser.add_argument("--speech", type=Path, default=Path("build/speech"), help="the folder get-voice.sh made")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--mic-block", type=int, default=PERIOD_MS, help="ms of sound the mic delivers at a time")
     parser.add_argument("--timer", action="store_true", help="end questions by the silence timer alone")
@@ -342,8 +344,9 @@ def main():
     if args.report:
         print(report(read(args.report)))
         return
-    if not args.core or not args.speech:
-        parser.error("--core and --speech are needed, or --report")
+    for path in (args.core, args.speech):
+        if not path.exists():
+            parser.error(f"There is no {path}")
     if not os.getenv("VENUS_GEMINI_KEY_FILE"):
         parser.error("Set VENUS_GEMINI_KEY_FILE, or the answers are made up")
     with tempfile.TemporaryDirectory() as folder:

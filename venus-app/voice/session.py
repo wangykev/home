@@ -29,8 +29,10 @@ class Conversation:
         self.on_audio = on_audio
         self.notify = notify
         self.judge = judge  # Hears whether a pause ends the request. None leaves it to the timer.
-        self.guess = guess  # Gets the request so far when it sounds finished, and None if it goes on.
-        self.draft = None  # Its words, once they are ready.
+        self.guess = guess  # Gets the request so far at a pause, and None if it goes on.
+        self.draft = None  # What its words say about the pause, once they are ready.
+        self.score = None  # How finished this pause sounds, from 0 to 1.
+        self.worded = False  # The words have had their say.
         self.verdict = None
         self.guessed = False
         self.paused = 0  # Quiet before the last request ended, in ms.
@@ -65,7 +67,8 @@ class Conversation:
 
     def _resumed(self):
         """Forget what the last pause sounded like."""
-        self.verdict = self.draft = None
+        self.verdict = self.draft = self.score = None
+        self.worded = False
         if self.guessed:
             self.guessed = False
             self.guess(None)
@@ -78,25 +81,23 @@ class Conversation:
             return
         if activity.quiet_ms == pause.ASK_MS:
             self.verdict = self.judge.ask(self.pcm)
-        if self.draft and self.draft.done():
-            # The words were needed anyway, so reading them first costs no time.
-            draft, self.draft = self.draft, None
-            if draft.exception() or not pause.goes_on(draft.result()[0]):
-                activity.timeout = pause.FINISHED_MS
-        if self.verdict is None or not self.verdict.done():
+        if self.verdict and self.verdict.done():
+            verdict, self.verdict = self.verdict, None
+            if verdict.exception():
+                return
+            self.score = verdict.result()
+            activity.timeout = pause.patience(self.score)
+        if self.score is None or self.worded:
             return
-        verdict, self.verdict = self.verdict, None
-        if verdict.exception():
+        if self.guess is None:
+            activity.timeout = pause.patience(self.score, (0, 0))
             return
-        if verdict.result() < pause.FINISHED:
-            activity.timeout = pause.UNSURE_MS
-            return
-        activity.timeout = pause.FINISHED_MS
-        if self.guess:
-            self.guessed = True
+        if self.draft is None:  # Or Whisper is still busy with an earlier pause.
             self.draft = self.guess(bytes(self.pcm))
-            if self.draft:
-                activity.timeout = pause.UNSURE_MS  # Until they are.
+            self.guessed = self.draft is not None
+        elif self.draft.done():
+            self.worded = True
+            activity.timeout = pause.patience(self.score, self.draft.result())
 
     def gap(self):
         self.cancel("capture gap")
@@ -218,7 +219,8 @@ class Conversation:
             else:
                 self.guessed = False  # It was right.
                 self.on_audio(self.turn, bytes(self.pcm))
-            self.verdict = self.draft = None
+            self.verdict = self.draft = self.score = None
+            self.worded = False
             self.pcm.clear()
             self.buffer.reset()
             self.speech = None

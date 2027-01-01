@@ -4,12 +4,45 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import sys
 from time import monotonic, time
+from uuid import uuid4
 
 from playback import Heard
 
 from .tune import recognize, resident
 
 CHIME_EVERY = 4  # Seconds. The quiet between chimes lets "Hey Venus, stop" through.
+
+
+class Draft:
+    """What Core makes of the words so far. It knows the rules for both the page and Voice."""
+
+    def __init__(self, decode, chat):
+        self.decode = decode
+        self.chat = chat
+        self.turn = uuid4().hex
+        self.asked = None
+        self.answer = None
+
+    def done(self):
+        if self.answer is not None:
+            return True
+        if not self.decode.done():
+            return False
+        if self.asked is None:
+            text = "" if self.decode.exception() else self.decode.result()[0]
+            if not self.chat or not text or not text.isprintable() or len(text.encode()) > 2048:
+                self.answer = 0, 0
+                return True
+            self.asked = monotonic()
+            self.chat.send(self.turn, "words", text=text)
+            return False
+        self.answer = self.chat.judged(self.turn)
+        if self.answer is None and monotonic() - self.asked > 0.3:
+            self.answer = 0, 0  # Never keep anyone waiting for this.
+        return self.answer is not None
+
+    def result(self):
+        return self.answer
 
 
 class HandsFree:
@@ -47,7 +80,7 @@ class HandsFree:
         return decode
 
     def guess(self, pcm):
-        """The request sounds finished, so begin, and return the decode if Whisper is free.
+        """Read the request so far, if Whisper is free, and return what its words say.
 
         None means it went on after all.
         """
@@ -58,7 +91,7 @@ class HandsFree:
                 self.early.dropped = True  # Whisper can't stop halfway.
         elif self.early is None or self.early.done():
             self.early = self.start(pcm)
-            return self.early
+            return Draft(self.early, self.chat)
         return None
 
     def submit(self, turn, pcm):

@@ -38,7 +38,7 @@ if [[ $trial != tune ]]; then
         files+=(voice/session.py voice/pause.py voice/playback.py voice/wake.py voice/ring.py voice/core_link.py
                 voice/models/hey_venus.json voice/models/hey_venus.tflite
                 voice/benchmark/handsfree.py voice/check_handsfree.py
-                voice/get-turn.sh voice/turn/serve.py voice/turn/detect.py voice/turn/get_models.py)
+                voice/benchmark/latency.py voice/cancel.py voice/get-turn.sh voice/turn/serve.py voice/turn/detect.py voice/turn/get_models.py)
     elif [[ $trial == turn ]]; then
         files+=(voice/turn/compare.py voice/turn/detect.py voice/turn/speech.py voice/turn/get_models.py
                 voice/turn/requirements.txt voice/turn/test_turn.py)

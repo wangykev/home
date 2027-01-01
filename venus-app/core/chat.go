@@ -86,8 +86,9 @@ type listener struct {
 	reset func()                            // Voice went back to waiting for a wake.
 	watch func(state string, finished bool) // Hears each state change, for the web panel.
 
-	ringing func() bool // Whether a timer is ringing. nil when there are no timers.
-	times   *latencyLog // Where each question's timing goes. nil keeps none.
+	ringing func() bool                        // Whether a timer is ringing. nil when there are no timers.
+	words   func(text string) (wait, ends int) // What the words of a pause deserve. nil settles nothing.
+	times   *latencyLog                        // Where each question's timing goes. nil keeps none.
 }
 
 // chatHandler is the foreground trial, with its own short history and no tools.
@@ -230,6 +231,17 @@ func serveText(c *websocket.Conn, first []byte, voice speechSynthesizer, l liste
 		}
 		if m.Type == "heard" { // The question is still being turned into words.
 			prepare(voice)
+			continue
+		}
+		if m.Type == "words" { // Somebody paused, and may not be finished.
+			reply := map[string]any{"type": "words", "session_id": m.ID, "wait": 0, "ends": 0}
+			if l.words != nil {
+				reply["wait"], reply["ends"] = l.words(m.Text)
+			}
+			c.SetWriteDeadline(time.Now().Add(time.Second))
+			if c.WriteJSON(reply) != nil {
+				return
+			}
 			continue
 		}
 		if m.Type == "played" {

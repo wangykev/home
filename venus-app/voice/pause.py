@@ -5,36 +5,31 @@ get-turn.sh installs it. Without it, or when it's slow, the silence timer decide
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import re
 import struct
 import subprocess
 
 HERE = Path(__file__).resolve().parent
 ASK_MS = 200       # Quiet before asking.
 FINISHED_MS = 400  # Quiet that ends a request that sounds finished.
-UNSURE_MS = 1500   # And one that doesn't.
 FINISHED = 0.5
+UNFINISHED = 0.1
 WINDOW = 8 * 16000 * 2  # Smart Turn hears the last 8 seconds.
 
 
-# Nobody ends a request with these. core/turn.go has the browser's fuller version.
-OPEN = set("""the a an my your our their and or but because if um uh than very every of for to with from
-about between into until by is are was were am does did do should could would can will i we in at on""".split())
-WHOLE = {"come on", "go on", "turn it on", "turn them on", "turn that on", "turn this on", "log in", "what can i do"}
-STARTS = set("""set a timer|set an alarm|remind me|what about|how about|what's|who's|how many|how much|play|open|hey venus
-turn on|turn off|put on|put the word|tell me|set the|can you|could you|would you|how do you|i need|i want|one second|hold on|wait""".replace("\n", "|").split("|"))
 
+def patience(score, words=None):
+    """How much quiet ends the request, in ms. The same rules as room.js.
 
-def goes_on(text):
-    """Whether the words so far need more after them."""
-    said = re.findall(r"[a-z0-9']+", text.lower().replace("’", "'"))
-    line = " ".join(said)
-    if not said or line in STARTS or text.rstrip().endswith(("...", "…", "-", ",")):
-        return True
-    # "Turn the lights on" and "is the heating on" are whole. "Put dinner on" isn't worth a cut-off.
-    if said[-1] in ("on", "in") and (line in WHOLE or said[0] in ("turn", "switch", "is", "are", "keep", "leave")) and len(said) > 2:
-        return False
-    return said[-1] in OPEN and line not in WHOLE
+    words is what Core made of the text: how long it needs because more should
+    follow, and how soon it may end because nothing is missing.
+    """
+    wait, ends = words or (0, 0)
+    if score >= FINISHED:
+        # Without the words yet, keep listening. They are needed before anything can happen.
+        return wait or (FINISHED_MS if words else 2000)
+    if ends and (ends <= 800 or score >= UNFINISHED):
+        return ends
+    return wait or (3000 if score < UNFINISHED else 2000)
 
 
 def command():

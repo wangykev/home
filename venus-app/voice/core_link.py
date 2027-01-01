@@ -52,6 +52,7 @@ class Channel:
         self.speaking = None  # The turn that incoming audio belongs to.
         self.speech = bytearray()
         self.speech_end = None
+        self.words = None  # Core's latest answer about a pause.
         self.ringing = False  # A timer is ringing in Core.
 
     def send(self, turn, kind, **fields):
@@ -100,10 +101,13 @@ class Channel:
                     self.speech += raw
             return
         reply = json.loads(raw)
-        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing"):
+        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing", "words"):
             raise ValueError("unexpected Core response")
         if reply["type"] == "ringing":
             self.ringing = reply.get("on") is True
+            return
+        if reply["type"] == "words":
+            self.words = reply
             return
         turn = reply.get("session_id")
         with self.lock:
@@ -129,6 +133,13 @@ class Channel:
             pcm = bytes(self.speech)
             self.speech.clear()
             return pcm, self.speech_end
+
+    def judged(self, turn):
+        """Core's (wait, ends) in ms for the words sent as this turn, or None before it answers."""
+        reply = self.words
+        if not reply or reply.get("session_id") != turn:
+            return None
+        return tuple(ms if type(ms) is int and 0 <= ms <= 5000 else 0 for ms in (reply.get("wait"), reply.get("ends")))
 
     def result(self, turn):
         with self.lock:

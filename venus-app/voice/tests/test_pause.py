@@ -1,6 +1,7 @@
 """Smart Turn decides how long a pause lasts, and Whisper starts early on a guess."""
 
 from concurrent.futures import Future
+import json
 import sys
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ import pytest
 
 import pause
 from benchmark.handsfree import HandsFree
+from core_link import Channel
 from tests.test_session import LOUD, QUIET, feed, make_session, speak  # noqa: F401
 
 
@@ -23,14 +25,14 @@ class Ear:
 @pytest.fixture
 def heard(make_session, config):  # noqa: F811
     config["speech"]["silence_timeout_ms"] = 700
-    s, ear, guesses = make_session(), Ear(), []
-    s.judge, s.guess = ear, guesses.append
+    s, ear, guesses = make_session(max_speech_seconds=20), Ear(), []
+    s.judge, s.guess = ear, guesses.append  # Returns None, as when Whisper is busy.
     feed(s, wake=True)
     speak(s)
     return SimpleNamespace(s=s, ear=ear, guesses=guesses)
 
 
-@pytest.mark.parametrize("score, ends", [(0.9, 400), (0.2, 1500), (None, 700), ("broken", 700)])
+@pytest.mark.parametrize("score, ends", [(0.9, 2000), (0.2, 2000), (0.05, 3000), (None, 700), ("broken", 700)])
 def test_the_verdict_sets_the_pause(heard, score, ends):
     feed(heard.s, 20)
     [verdict] = heard.ear.asked
@@ -42,10 +44,11 @@ def test_the_verdict_sets_the_pause(heard, score, ends):
     assert heard.s.state == "CAPTURING"
     feed(heard.s)
     assert heard.s.state == "THINKING" and heard.s.paused == ends
-    assert len(heard.guesses) == (score == 0.9)
+    assert bool(heard.guesses) == (type(score) is float)
 
 
 def test_a_late_verdict_ends_it_at_once(heard):
+    heard.s.guess = None  # No Whisper.
     feed(heard.s, 55)
     heard.ear.asked[0].set_result(0.9)
     feed(heard.s, 2)
@@ -53,6 +56,7 @@ def test_a_late_verdict_ends_it_at_once(heard):
 
 
 def test_going_on_drops_the_guess_and_asks_again(heard):
+    heard.s.guess = lambda pcm: heard.guesses.append(pcm) or Future()
     feed(heard.s, 20)
     heard.ear.asked[0].set_result(0.9)
     feed(heard.s, 5)
@@ -73,6 +77,7 @@ def test_an_old_verdict_cannot_end_a_new_pause(heard):
 
 
 def test_cancel_drops_the_guess(heard):
+    heard.s.guess = lambda pcm: heard.guesses.append(pcm) or Future()
     feed(heard.s, 20)
     heard.ear.asked[0].set_result(0.9)
     feed(heard.s)
@@ -143,15 +148,22 @@ def test_missing_smart_turn_leaves_the_timer(monkeypatch, tmp_path):
     assert pause.judge() is None
 
 
-@pytest.mark.parametrize("text, ends, words_at", [
-    ("Turn on the light.", 400, 30), ("Turn on the light.", 570, 55), ("Turn on the", 1500, 30), (None, 400, 30)])
-def test_the_words_can_ask_for_more_time(heard, text, ends, words_at):
-    draft = Future()
+class Words(Future):
+    """What HandsFree.guess returns."""
+
+
+@pytest.mark.parametrize("score, words, ends, words_at", [
+    (0.9, (0, 0), 400, 30), (0.9, (0, 0), 570, 55), (0.9, (2000, 0), 2000, 30), (0.9, None, 2000, 30),
+    (0.3, (0, 800), 800, 30), (0.05, (0, 800), 800, 30), (0.3, (0, 1200), 1200, 30), (0.05, (0, 1200), 3000, 30),
+    (0.3, (0, 0), 2000, 30), (0.05, (3000, 0), 3000, 30), (0.3, (0, 800), 970, 95)])
+def test_sound_and_words_settle_the_pause_together(heard, score, words, ends, words_at):
+    draft = Words()
     heard.s.guess = lambda pcm: pcm and draft
     feed(heard.s, 20)
-    heard.ear.asked[0].set_result(0.9)
+    heard.ear.asked[0].set_result(score)
     feed(heard.s, words_at - 20)
-    draft.set_result((text, 1, 0, 0)) if text else draft.set_exception(RuntimeError())
+    if words:
+        draft.set_result(words)
     feed(heard.s, ends // 10 - words_at - 1)
     assert heard.s.state == "CAPTURING"
     feed(heard.s)
@@ -159,21 +171,40 @@ def test_the_words_can_ask_for_more_time(heard, text, ends, words_at):
 
 
 def test_going_on_while_whisper_reads_keeps_one_request(heard):
-    heard.s.guess = lambda pcm: pcm and Future()
+    heard.s.guess = lambda pcm: pcm and Words()
     feed(heard.s, 20)
     heard.ear.asked[0].set_result(0.9)
     feed(heard.s, 60)
     feed(heard.s, 1, LOUD)
-    assert heard.s.state == "CAPTURING" and heard.s.draft is None
+    assert heard.s.state == "CAPTURING" and heard.s.draft is None and heard.s.score is None
 
 
-@pytest.mark.parametrize("text", ["Turn on the", "Set a timer for", "Add milk and", "How many ounces are", "Why is",
-                                  "Remind me to-", "Play", "", "What's", "Set a timer.", "How long should I", "Can you?"])
-def test_words_that_need_more(text):
-    assert pause.goes_on(text)
+def test_core_judges_the_words():
+    chat = Channel()
+    w = HandsFree(lambda pcm: Future(), chat)
+    draft = w.guess(b"a")
+    assert not draft.done() and chat.take() is None
+    w.early.set_result(("Set a timer for", 1, 0, 0))
+    assert not draft.done()
+    asked = json.loads(chat.take())
+    assert (asked["type"], asked["text"]) == ("words", "Set a timer for")
+    chat.receive(json.dumps({"type": "words", "session_id": "0" * 32, "wait": 1, "ends": 1}))
+    assert not draft.done()  # About an earlier pause.
+    chat.receive(json.dumps({"type": "words", "session_id": asked["session_id"], "wait": 2000, "ends": 0}))
+    assert draft.done() and draft.result() == (2000, 0)
 
 
-@pytest.mark.parametrize("text", ["Turn the lights on.", "Turn it on", "Stop.", "What time is it?", "Is the heating on?",
-                                  "Why is the sky blue?", "Yes", "Turn on the bedroom light.", "Play some jazz"])
-def test_whole_requests(text):
-    assert not pause.goes_on(text)
+@pytest.mark.parametrize("answer", ["", RuntimeError(), None])
+def test_no_answer_about_the_words_settles_nothing(monkeypatch, answer):
+    clock = [0.0]
+    monkeypatch.setattr("benchmark.handsfree.monotonic", lambda: clock[0])
+    w = HandsFree(lambda pcm: Future(), Channel())
+    draft = w.guess(b"a")
+    if isinstance(answer, Exception):
+        w.early.set_exception(answer)
+    else:
+        w.early.set_result(("" if answer == "" else "Hello there", 1, 0, 0))
+    if answer is None:
+        assert not draft.done()  # Sent. Core stays silent.
+        clock[0] = 0.4
+    assert draft.done() and draft.result() == (0, 0)

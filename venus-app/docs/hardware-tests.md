@@ -156,8 +156,9 @@ It should be plugged into the ReSpeaker. Nothing else may be using the mic.
 Both should sound clean. The player now starts after 0.12 seconds of sound instead of
 half a second, so listen for clicks or a stutter at the start.
 
-Set up Smart Turn once. It hears whether you've finished, so Venus answers after 0.4
-seconds of quiet instead of 0.7, and waits longer when you stop mid-sentence.
+Set up Smart Turn once. Venus then listens to how you sound and what you've said. 0.4
+seconds of quiet is enough when you sound finished. "Turn on the kitchen lights" needs 0.8
+at most, and "set a timer for…" gets 2 to 3 seconds.
 
 ```sh
 bash voice/get-turn.sh
@@ -179,8 +180,33 @@ export VENUS_VOICE_TOKEN="$(cat ~/.venus/voice.token)"
 | d | Hey Venus, set a timer for twenty seconds | It chimes when done. "Hey Venus, stop" ends the chime |
 | e | Talk normally after an answer, without "Hey Venus" | Venus ignores you |
 | f | Say "Hey Venus" ten times from across the room | Count how many it hears |
-| g | Hey Venus, turn on the… *(wait a second)* …bedroom light | With Smart Turn, the light turns on. **Try a few more pauses and note any cut-offs.** Without it, you get cut off |
+| g | Hey Venus, turn on the… *(wait a second)* …bedroom light. Then five more requests with a pause in the middle | The light turns on. **Count the cut-offs, and note the words before each one** |
 | h | Hey Venus, how do I boil an egg? Then two more questions with long answers | She starts quickly, with no gaps or odd breaks between phrases. No first word is cut off. **Note each `first word … ms after you stopped talking`** |
+
+Carrying on after Venus has started thinking only works in the virtual home so far.
+
+### How long it takes
+
+With Core still running, sum up every question you just asked. Venus saved the times,
+but not your words.
+
+```sh
+PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --report data/latency.jsonl
+```
+
+Then run the benchmark. It takes about five minutes, asks ten questions twice without the
+mic or speaker, and uses about 30 Gemini requests. Stop Voice first, leave Core running,
+and don't use the Pi meanwhile. It needs Smart Turn from above.
+
+```sh
+export VENUS_GEMINI_KEY_FILE=~/.venus/gemini.key
+PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --save pi.jsonl
+PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --timer --mic-block 125 --save pi-before.jsonl
+```
+
+The second run is the old way, to compare. Send Kevin everything they print, `pi.jsonl`,
+`pi-before.jsonl` and `data/latency.jsonl`. The same numbers from a PC are in
+[latency.md](latency.md).
 
 ### Talking over music
 
@@ -360,8 +386,12 @@ personal you said. Send full terminal output to Kevin privately.
 | 3d Timer chime | | |
 | 3e Ignores other talk | | |
 | 3f Wakes out of 10 | | |
-| 3g Pause cuts you off | | |
+| 3g Pauses: cut off out of 6, and after which words | | |
 | 3h Long answers: ms after you stopped talking, and any gaps | | |
+| 3. Benchmark: average and slowest, new and old | | |
+| 3. Whisper step on the Pi, average | | |
+| 3. Any `Capture interrupted` | | |
+| 3. Talking over music | | |
 | 4a Core restart | | |
 | 4b Hours on, and false wakes | | |
 | 4c Reboot | | |

@@ -22,60 +22,59 @@ lights and board were stand-ins. What that means for each number:
 
 ## Now: Smart Turn, an early Whisper and a faster mic
 
-Smart Turn hears whether you've finished. Whisper starts when it says so, usually 0.3
-seconds after your last word, and Voice keeps listening while it works. The mic delivers
-sound every 20 ms instead of every 125.
+Whisper starts about 0.3 seconds after your last word, and Voice keeps listening while it
+works. How you sounded and what you said then decide together whether you've finished.
+The mic delivers sound every 20 ms instead of every 125.
 
-2026-12-31, x86_64. The mic delivers 20 ms at a time. Smart Turn ends a question. Eve makes 2.22 s of sound a second (a Pi 5 makes 2.42).
+The PC was slower in this run than in the one before, which shows in Whisper's and Eve's
+steps. A run an hour earlier, with simpler rules for the words, averaged 2.65 s.
+
+2026-12-31, x86_64. The mic delivers 20 ms at a time. Smart Turn ends a question. Eve makes 2.49 s of sound a second (a Pi 5 makes 2.42).
 
 ### Answered by Gemini: 18 questions, in seconds
 
 | Step | Average | Middle | 9 in 10 under | Slowest |
 |---|--:|--:|--:|--:|
-| Silence after your last word, until Whisper starts | 0.32 | 0.32 | 0.41 | 0.41 |
-| Whisper turns the question into text, and Voice is sure you've finished | 0.49 | 0.47 | 0.64 | 0.86 |
-| Voice notices the text and sends it to Core | 0.03 | 0.03 | 0.04 | 0.04 |
+| Silence after your last word, until Whisper starts | 0.31 | 0.31 | 0.37 | 0.37 |
+| Whisper turns the question into text, and Voice is sure you've finished | 0.60 | 0.59 | 0.86 | 0.94 |
+| Voice notices the text and sends it to Core | 0.03 | 0.04 | 0.04 | 0.04 |
 | Core checks for things it can do itself | 0.00 | 0.00 | 0.00 | 0.00 |
 | Gemini: open the connection and send the question | 0.00 | 0.00 | 0.00 | 0.00 |
-| Gemini: wait for the answer to start coming back | 0.99 | 0.91 | 1.36 | 1.89 |
-| Gemini: the rest of the answer, and any second round | 0.30 | 0.00 | 1.39 | 2.38 |
+| Gemini: wait for the answer to start coming back | 1.07 | 0.80 | 2.84 | 3.29 |
+| Gemini: the rest of the answer, and any second round | 0.16 | 0.00 | 1.21 | 1.74 |
 | Eve starts making sound | 0.01 | 0.01 | 0.01 | 0.01 |
-| Eve gets through her opening silence to the first word | 0.37 | 0.34 | 0.62 | 0.64 |
-| The sound goes from Core to Voice | 0.05 | 0.01 | 0.02 | 0.74 |
-| The player collects enough sound to start | 0.05 | 0.06 | 0.08 | 0.08 |
-| Silence that plays before the first word | 0.04 | 0.04 | 0.05 | 0.05 |
-| **Your last word to her first word** | 2.65 | 2.30 | 3.53 | 4.80 |
+| Eve gets through her opening silence to the first word | 0.48 | 0.49 | 0.80 | 0.81 |
+| The sound goes from Core to Voice | 0.01 | 0.01 | 0.01 | 0.02 |
+| The player collects enough sound to start | 0.09 | 0.06 | 0.24 | 0.34 |
+| Silence that plays before the first word | 0.04 | 0.04 | 0.04 | 0.05 |
+| **Your last word to her first word** | 2.80 | 2.57 | 4.64 | 4.82 |
 
-Answers with a gap in the sound: 1 of 18, the longest 0.01 s. New connections to Gemini: 0. Too slow, so a backup was asked too: 1. Needed a second round: 4.
+Answers with a gap in the sound: 4 of 18, the longest 0.14 s. New connections to Gemini: 0. Too slow, so a backup was asked too: 2. Needed a second round: 3.
 
 ### Done by Core itself: 2 questions, in seconds
 
 | Step | Average | Middle | 9 in 10 under | Slowest |
 |---|--:|--:|--:|--:|
 | Silence after your last word, until Whisper starts | 0.31 | 0.31 | 0.34 | 0.34 |
-| Whisper turns the question into text, and Voice is sure you've finished | 0.50 | 0.50 | 0.72 | 0.72 |
-| Voice notices the text and sends it to Core | 0.04 | 0.04 | 0.04 | 0.04 |
+| Whisper turns the question into text, and Voice is sure you've finished | 0.55 | 0.55 | 0.72 | 0.72 |
+| Voice notices the text and sends it to Core | 0.03 | 0.03 | 0.04 | 0.04 |
 | Core checks for things it can do itself | 0.00 | 0.00 | 0.00 | 0.00 |
 | Gemini: open the connection and send the question | 0.00 | 0.00 | 0.00 | 0.00 |
 | Gemini: wait for the answer to start coming back | 0.00 | 0.00 | 0.00 | 0.00 |
 | Gemini: the rest of the answer, and any second round | 0.00 | 0.00 | 0.00 | 0.00 |
 | Eve starts making sound | 0.01 | 0.01 | 0.01 | 0.01 |
-| Eve gets through her opening silence to the first word | 0.21 | 0.21 | 0.21 | 0.21 |
-| The sound goes from Core to Voice | 0.01 | 0.01 | 0.01 | 0.01 |
-| The player collects enough sound to start | 0.05 | 0.05 | 0.06 | 0.06 |
-| Silence that plays before the first word | 0.03 | 0.03 | 0.03 | 0.03 |
-| **Your last word to her first word** | 1.15 | 1.15 | 1.41 | 1.41 |
+| Eve gets through her opening silence to the first word | 0.42 | 0.42 | 0.57 | 0.57 |
+| The sound goes from Core to Voice | 0.01 | 0.01 | 0.02 | 0.02 |
+| The player collects enough sound to start | 0.16 | 0.16 | 0.24 | 0.24 |
+| Silence that plays before the first word | 0.03 | 0.03 | 0.04 | 0.04 |
+| **Your last word to her first word** | 1.52 | 1.52 | 1.95 | 1.95 |
 
 Answers with a gap in the sound: 0 of 2.
 
-Cut off by a one-second pause mid-sentence: 5 of 16.
+Cut off by a one-second pause mid-sentence: 5 of 14.
 
 
-A second run of the mid-sentence pauses cut off 6 of 12, so 11 of 28 in all. The sentences
-it still cuts mostly sound whole at the pause, such as "What's the weather… in San
-Francisco?", or Whisper guesses a last word that wasn't said.
-
-## Before, measured right after
+## Before
 
 2026-12-31, x86_64. The mic delivers 125 ms at a time. A 0.7 s silence ends a question. Eve makes 2.99 s of sound a second (a Pi 5 makes 2.42).
 
@@ -133,6 +132,6 @@ There, a word ends where Voice stops hearing it, since only the benchmark knows 
 really did. To repeat the benchmark, run `bash voice/get-turn.sh`, set
 `VENUS_GEMINI_KEY_FILE` and run this. Add `--timer --mic-block 125` for the old way.
 
-    python -m benchmark.latency --core ../build/venus-core --speech ../build/speech --save new.jsonl
+    PYTHONPATH=voice .venv/bin/python -B -m benchmark.latency --save new.jsonl
 
 Every timing behind the tables is in [latency/](latency/).

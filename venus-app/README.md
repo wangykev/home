@@ -940,9 +940,10 @@ bash ~/venus-voice/current/voice/get-turn.sh
 systemctl --user restart venus-listen
 ```
 
-It hears whether you've finished. 0.4 seconds of quiet then ends the request, or 1.5
-seconds if you sound unfinished. Without it, or if it's slow, 0.7 seconds always does.
-Whisper starts as soon as you sound finished, and starts over if you go on.
+It hears whether you've finished, with the same rules as the [virtual home](#virtual-home).
+0.4 seconds of quiet ends a request that sounds finished, and one that needs more words
+gets up to 3. Without Smart Turn, or if it's slow, 0.7 seconds always ends it.
+Whisper reads each pause early, and starts over if you go on.
 [How long each step takes](docs/latency.md) is measured.
 
 After that, update Core, then run

@@ -178,7 +178,7 @@ func coreVoice(token string, p *panel, recognize transcriber, speech speechSynth
 		}
 		var hello struct{ Capabilities []string }
 		if kind == websocket.TextMessage && json.Unmarshal(first, &hello) == nil && slices.Contains(hello.Capabilities, "text") {
-			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.hub.setVoice, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }, times: times})
+			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.hub.setVoice, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }, words: p.pauseWords, times: times})
 			return
 		}
 		servePCM(c, &received{kind, first}, recognize, p.hub.setVoice)

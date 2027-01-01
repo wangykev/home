@@ -385,12 +385,19 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 		fail(w, http.StatusBadGateway, explain(err))
 		return
 	}
+	text = heard(text)
+	wait, ends := p.pauseWords(text)
+	send(w, http.StatusOK, map[string]any{"text": text, "wait": wait, "ends": ends})
+}
+
+// pauseWords is how much silence these words deserve, in ms: wait if they need
+// more after them, and ends if they don't. The page and Voice both use it.
+func (p *panel) pauseWords(text string) (wait, ends int) {
 	p.chat.mu.Lock()
 	last := p.chat.lastText
 	p.chat.mu.Unlock()
-	text = heard(text)
-	wait := replies(last, text)
-	send(w, http.StatusOK, map[string]any{"text": text, "wait": wait, "ends": whole(text, wait)})
+	wait = replies(last, text)
+	return wait, whole(text, wait)
 }
 
 // sayAloud streams one reply as 16 kHz mono S16_LE.
