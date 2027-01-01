@@ -103,15 +103,19 @@ func (p *panel) more(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
 		First  string `json:"first"`
 		Second string `json:"second"`
+		Whole  string `json:"whole"` // Both, when they were heard together.
 	}
 	if !receive(w, r, &body) {
 		return
 	}
-	if strings.TrimSpace(body.First) == "" || strings.TrimSpace(body.Second) == "" || len(body.First) > maxQuestion || len(body.Second) > maxQuestion {
+	if strings.TrimSpace(body.First) == "" || strings.TrimSpace(body.Second) == "" || len(body.First) > maxQuestion || len(body.Second) > maxQuestion || len(body.Whole) > maxQuestion {
 		fail(w, http.StatusBadRequest, "That request wasn't understood.")
 		return
 	}
 	what, text := p.carryOn(r.Context(), body.First, body.Second)
+	if what == carryJoin && body.Whole != "" {
+		text = body.Whole
+	}
 	send(w, http.StatusOK, map[string]string{"what": what, "text": text})
 }
 

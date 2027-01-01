@@ -37,6 +37,7 @@ type timers struct {
 	list     []*timer
 	next     int
 	done     func(name string) // Called when one ends, without the lock.
+	ended    func(id int)      // The same, for what waits for it. May be nil.
 	changed  func()            // Called after any change, without the lock.
 	counting map[int]bool      // On the board.
 	rows     []string          // What the board shows for them.
@@ -123,10 +124,13 @@ func (t *timers) finish(x *timer) {
 	}
 	x.Done = true
 	x.stop = time.AfterFunc(ringFor, func() { t.remove(x.ID) })
-	done := t.done
+	done, ended := t.done, t.ended
 	t.mu.Unlock()
 	t.tell()
 	done(x.Name)
+	if ended != nil {
+		ended(x.ID)
+	}
 }
 
 func (t *timers) remove(id int) bool {

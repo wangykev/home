@@ -438,6 +438,21 @@ func count(n int, unit string) string {
 // p.chat.turn. x arrives with the question filled in.
 func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 	if !x.planned {
+		if said, ok, err := p.wait(x, x.Question); ok {
+			x.Answer, x.To = said, "speak"
+			return err
+		}
+	}
+	if what, long, ok := forAWhile(x.Question); ok {
+		return p.carryOutForAWhile(ctx, x, what, long)
+	}
+	if on, keep, ok := everythingAsked(x.Question); ok && (p.home != nil || p.tv != nil || p.player != nil) {
+		return p.switchEverything(ctx, x, on, keep)
+	}
+	if list, whole := p.requests(ctx, x); list != nil {
+		return p.carryOutBoth(ctx, x, whole, list...)
+	}
+	if !x.planned {
 		if (p.plans.ringing() || p.timers.ringing()) && silenceWords[commandWords(x.Question).keys()] {
 			p.plans.silence()
 			p.timers.silence()
@@ -705,7 +720,7 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 			return nil
 		}
 		style := boardStyle
-		if r.put {
+		if _, _, named := commandWords(x.Question).cutBoard(); r.put || named {
 			style = putStyle + boardStyle
 		}
 		answer, err := ask(r.text, style)

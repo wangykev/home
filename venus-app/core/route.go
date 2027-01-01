@@ -234,6 +234,8 @@ func (w words) cutLasting() (words, int) {
 	return w, 0
 }
 
+var greetings = phrases("welcome", "welcome home", "hello", "hi", "good morning", "good evening", "good night", "goodnight", "goodbye", "happy birthday", "happy new year", "happy holidays", "happy anniversary", "merry christmas", "congratulations", "congrats", "thank you", "thanks", "get well soon", "good luck", "back soon", "be right back")
+
 func boardApp(w words) string {
 	k := w.keys()
 	switch k {
@@ -280,6 +282,11 @@ func content(w words, put bool, seconds int, allCaps bool) route {
 	r := route{board: true, seconds: seconds, put: put}
 	if thatOne[w.keys()] {
 		r.kind = routeRepeat
+		return r
+	}
+	// "Display welcome on the board" gives the words themselves.
+	if n := w.opens(greetings); !put && n > 0 && len(w) <= n+4 && !mentions(w.raw(), []string{" in ", " how "}) {
+		r.kind, r.text = routeMessage, strings.TrimRight(w.raw(), " .,")
 		return r
 	}
 	if app := boardApp(w); app != "" {

@@ -93,12 +93,22 @@ an answer.
   the PATH (`scoop install whisper-cpp` on Windows, `brew install whisper-cpp`
   on a Mac). `VENUS_WHISPER_MODEL` picks another model. Without Whisper,
   recordings go to Gemini and each one uses a request from its daily limit.
+- With a Gemini key, Gemini's live transcription hears the words while you talk instead,
+  which works far better in noise. `VENUS_EARS=deepgram` uses Deepgram's Flux, with
+  `deepgram.key` in `~/.venus`. From when somebody starts talking until Venus has answered,
+  the sound goes to that service. Google's free tier may use it to improve its products.
+  Venus decides itself when you have finished, as below, and uses
+  [Silero](voice/turn/README.md) to hear you over a fan, music or a TV. If the service
+  fails, Whisper takes over. `VENUS_EARS=whisper` uses Whisper alone, so no sound is sent.
+- You can correct yourself: “set a timer for ten, no, fifteen minutes”. A changed number
+  is put right at once. Gemini works out the rest.
 - Keys come from `gemini.key`, `gemini2.key`, `gemini-search.key`, `elevenlabs.key` and
   `elevenlabs2.key` in `~/.venus`, unless the variables below are set. Setting
   one to nothing turns it off. Without Gemini, only device and simple board commands work.
 - [Smart Turn](voice/turn/README.md) hears whether a sentence sounds finished.
   Then 0.4 seconds of silence ends it, otherwise 2 to 3 seconds. Words that need
-  more after them, such as “set a timer for”, also make Venus wait. A command that is
+  more after them, such as “set a timer for”, also make Venus wait. With live listening,
+  “what's a good recipe” and the like wait 1.6 seconds, because a detail often follows. A command that is
   already complete, such as “turn on the kitchen lights”, needs only 0.8 seconds however
   it sounded, and a complete question 1.2 if it might be over. Talking again
   before then carries on the same sentence. It needs Python 3.11 or newer.
@@ -106,8 +116,16 @@ an answer.
 - You can still add to a request until Venus speaks, at least 1.6 seconds after your
   last word. “Set a timer for 5 minutes… and 30 seconds” becomes one timer. Words
   decide the clear cases, and Gemini the rest. What sounds meant for somebody else is ignored.
+- One sentence can hold several requests, such as “volume down, and remind me to call the
+  dentist tomorrow”. Fixed words split the plain ones at once, and Gemini the rest.
+  “Turn everything off” is for the lights, the TV and the music, and can have exceptions.
+  “Turn the volume down for 5 minutes” puts it back later, unless it was changed again.
+- “Turn off the lights when the timer is done” waits for that. It works for timers, the
+  door, the end of a song, the music stopping and the TV, and for “tell me when the door opens”.
+  It is listed with the reminders, and forgotten after a day.
 - To test both, open the page with `/?turns` at the end. It shows each decision and doesn't
-  answer. **Save results** downloads them with your recordings. Keep that file out of Git.
+  answer. **Play** lets you hear what it heard. **Save results** downloads them with your
+  recordings. Keep that file out of Git.
 - Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
   a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
   of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is

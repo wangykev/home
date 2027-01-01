@@ -38,11 +38,15 @@ type plan struct {
 	Text  string    `json:"text"`  // "call your mom" or "show the weather". It can be empty.
 	Link  string    `json:"link"`  // to, that or about, before a reminder's text.
 	At    time.Time `json:"at"`
-	Days  int       `json:"days"` // A bit for each weekday it repeats on, from Sunday. 0 is once.
-	Done  bool      `json:"done"` // It came up at At, and is on the page a while longer.
-	Say   string    `json:"say"`  // What to say about it then.
-	Ring  int       `json:"ring"` // Seconds of chimes.
-	When  string    `json:"when"` // For the page.
+	Days  int       `json:"days"`            // A bit for each weekday it repeats on, from Sunday. 0 is once.
+	Done  bool      `json:"done"`            // It came up at At, and is on the page a while longer.
+	Say   string    `json:"say"`             // What to say about it then.
+	Ring  int       `json:"ring"`            // Seconds of chimes.
+	When  string    `json:"when"`            // For the page.
+	Back  *putBack  `json:"back,omitempty"`  // Puts things back instead of carrying out Text.
+	After string    `json:"after,omitempty"` // What it waits for instead of a time. Then At is when to forget it.
+	Event string    `json:"event,omitempty"` // The same in words.
+	Song  string    `json:"song,omitempty"`  // What played when they asked.
 }
 
 type plans struct {
@@ -85,7 +89,9 @@ func (s *plans) snapshot() []plan {
 	out := make([]plan, 0, len(s.list))
 	for _, x := range s.list {
 		one := *x
-		one.When = sayWhen(x.At, time.Now(), x.Days)
+		if one.When = sayWhen(x.At, time.Now(), x.Days); x.After != "" {
+			one.When = x.Event
+		}
 		out = append(out, one)
 	}
 	slices.SortStableFunc(out, func(a, b plan) int { return a.At.Compare(b.At) })
@@ -164,6 +170,9 @@ func (s *plans) due(now time.Time) (out []plan, changed bool) {
 		case x.Done || now.Before(x.At):
 			kept = append(kept, x)
 			continue
+		case x.After != "": // It never happened.
+			changed = true
+			continue
 		}
 		changed = true
 		out = append(out, *x)
@@ -207,7 +216,7 @@ func (s *plans) describe() string {
 			out = append(out, "just came up: "+x.what())
 		} else {
 			when := x.When
-			if time.Until(x.At) < time.Hour {
+			if x.After == "" && time.Until(x.At) < time.Hour {
 				when += ", in " + left(x.At)
 			}
 			out = append(out, when+": "+x.what())
@@ -760,7 +769,7 @@ func (p *panel) schedule(x *exchange, one plan, when moment) (string, error) {
 	if when.at.Sub(now) > maxAhead {
 		return "I can plan up to a year ahead.", nil
 	}
-	one.At, one.Days = when.at.Round(0), when.days
+	one.At, one.Days, one.After, one.Event = when.at.Round(0), when.days, "", ""
 	if one.Do {
 		w := split(one.Text)
 		if aboutDoors(w) && doorCommand(w) {
@@ -960,6 +969,9 @@ func (p *panel) listPlans(ctx context.Context, x *exchange, show, next bool) (st
 		}
 		said = append(said, upperFirst(one.When)+": "+one.what()+".")
 		at := strings.ReplaceAll(one.At.Format("3:04PM"), ":00", "")
+		if one.After != "" {
+			at = strings.ToUpper(strings.Fields(one.After)[0])
+		}
 		what, _ := fitBoard(one.what())
 		row := at + " " + strings.Join(what, " ")
 		rows = append(rows, strings.TrimSpace(row[:min(len(row), boardCols)]))
@@ -1056,6 +1068,7 @@ func (p *panel) keepTime() {
 }
 
 func (p *panel) comeUp(now time.Time) {
+	p.notice()
 	due, changed := p.plans.due(now)
 	for _, x := range due {
 		p.fire(x, now)
@@ -1091,6 +1104,8 @@ func (p *panel) fire(x plan, now time.Time) {
 		}
 	case x.Text == "":
 		say = "This is your " + hourText(x.At) + " reminder."
+	case x.Event != "" && x.Link == "":
+		say = upperFirst(x.Text) + "." // "Tell me when the door opens."
 	case late > lateRequest:
 		say = "Reminder from " + strings.TrimPrefix(hourText(x.At), "at ") + ", when I was off: " + x.Text + "."
 	}
@@ -1124,6 +1139,10 @@ func (p *panel) carryOutPlan(x plan) {
 		}
 	}
 	defer p.leave()
+	if x.Back != nil {
+		p.putThingsBack(ctx, x)
+		return
+	}
 	e := exchange{Question: x.Text, planned: true}
 	err := p.answer(ctx, &e, "planned")
 	switch {
