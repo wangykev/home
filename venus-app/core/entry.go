@@ -572,8 +572,8 @@ const (
 	waitsFor = 10 * time.Minute
 )
 
-// lobby is a pretend front door, with the visitor site's rules.
-type lobby struct {
+// frontEntry is a pretend front door, with the visitor site's rules.
+type frontEntry struct {
 	open, party time.Time
 	guests      []guest
 	waiting     []guest // Until is when they give up.
@@ -591,7 +591,7 @@ func (v *virtualHome) entry() entry {
 }
 
 func (v *virtualHome) entryLocked() entry {
-	now, l := time.Now(), &v.lobby
+	now, l := time.Now(), &v.downstairs
 	gone := func(g guest) bool { return !g.Until.After(now) }
 	l.guests, l.waiting = slices.DeleteFunc(l.guests, gone), slices.DeleteFunc(l.waiting, gone)
 	e := entry{Guests: append([]guest{}, l.guests...), Waiting: []string{}, Last: l.last}
@@ -610,9 +610,9 @@ func (v *virtualHome) entryLocked() entry {
 }
 
 func (v *virtualHome) unlockLocked(who, why string) {
-	v.lobby.open = time.Now().Add(openFor)
-	if v.lobby.last = "Unlocked"; who != "" {
-		v.lobby.last = who + " was let in" + why
+	v.downstairs.open = time.Now().Add(openFor)
+	if v.downstairs.last = "Unlocked"; who != "" {
+		v.downstairs.last = who + " was let in" + why
 	}
 }
 
@@ -627,7 +627,7 @@ func (v *virtualHome) unlock(context.Context) error {
 func (v *virtualHome) admitLocked(may func(guest) bool, why string) {
 	var in []guest
 	v.entryLocked() // Forgets who gave up.
-	v.lobby.waiting = slices.DeleteFunc(v.lobby.waiting, func(g guest) bool {
+	v.downstairs.waiting = slices.DeleteFunc(v.downstairs.waiting, func(g guest) bool {
 		if may(g) {
 			in = append(in, g)
 			return true
@@ -635,7 +635,7 @@ func (v *virtualHome) admitLocked(may func(guest) bool, why string) {
 		return false
 	})
 	for _, g := range in {
-		v.letIn(g.Name)
+		v.toGreet(g.Name)
 	}
 	if len(in) > 0 || why == "" {
 		v.unlockLocked(guestNames(in), why)
@@ -645,7 +645,7 @@ func (v *virtualHome) admitLocked(may func(guest) bool, why string) {
 func (v *virtualHome) party(_ context.Context, until time.Time) error {
 	v.sensor.Lock()
 	defer v.sensor.Unlock()
-	if v.lobby.party = until; until.After(time.Now()) {
+	if v.downstairs.party = until; until.After(time.Now()) {
 		v.admitLocked(func(guest) bool { return true }, " by party mode")
 	}
 	return nil
@@ -656,14 +656,14 @@ func (v *virtualHome) invite(_ context.Context, list []guest) error {
 	defer v.sensor.Unlock()
 	for _, g := range list {
 		v.dropLocked(g.Name)
-		v.lobby.guests = append(v.lobby.guests, g)
+		v.downstairs.guests = append(v.downstairs.guests, g)
 		v.admitLocked(func(w guest) bool { return sameName(g.Name, w.Name) }, " from the guest list")
 	}
 	return nil
 }
 
 func (v *virtualHome) dropLocked(name string) {
-	v.lobby.guests = slices.DeleteFunc(v.lobby.guests, func(g guest) bool { return strings.EqualFold(g.Name, name) })
+	v.downstairs.guests = slices.DeleteFunc(v.downstairs.guests, func(g guest) bool { return strings.EqualFold(g.Name, name) })
 }
 
 func (v *virtualHome) uninvite(_ context.Context, names []string) error {
@@ -683,30 +683,30 @@ func (v *virtualHome) arrive(name string) entry {
 	switch {
 	case now.Party != nil:
 		v.unlockLocked(name, " by party mode")
-		v.letIn(name)
+		v.toGreet(name)
 	case slices.ContainsFunc(now.Guests, func(g guest) bool { return sameName(g.Name, name) }):
 		v.unlockLocked(name, " from the guest list")
-		v.letIn(name)
+		v.toGreet(name)
 	default:
-		v.lobby.waiting = append(slices.DeleteFunc(v.lobby.waiting, func(g guest) bool { return strings.EqualFold(g.Name, name) }), guest{name, time.Now().Add(waitsFor)})
-		v.lobby.last = ""
+		v.downstairs.waiting = append(slices.DeleteFunc(v.downstairs.waiting, func(g guest) bool { return strings.EqualFold(g.Name, name) }), guest{name, time.Now().Add(waitsFor)})
+		v.downstairs.last = ""
 	}
 	return v.entryLocked()
 }
 
-func (v *virtualHome) lobbyNow() lobby {
+func (v *virtualHome) entryNow() frontEntry {
 	v.sensor.Lock()
 	defer v.sensor.Unlock()
-	l := v.lobby
+	l := v.downstairs
 	l.guests, l.waiting = slices.Clone(l.guests), slices.Clone(l.waiting)
 	return l
 }
 
-// lobbyBack restores who is let in. A door that was opened can't be taken back.
-func (v *virtualHome) lobbyBack(was lobby) {
+// entryBack restores who is let in. A door that was opened can't be taken back.
+func (v *virtualHome) entryBack(was frontEntry) {
 	v.sensor.Lock()
 	defer v.sensor.Unlock()
-	v.lobby.party, v.lobby.guests = was.party, was.guests
+	v.downstairs.party, v.downstairs.guests = was.party, was.guests
 }
 
 // changeEntry is for the page's own buttons.

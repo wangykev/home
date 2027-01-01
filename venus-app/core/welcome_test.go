@@ -108,7 +108,7 @@ func TestWelcome(t *testing.T) {
 
 	// Ten minutes later is too late.
 	v.arrive("Lee")
-	v.lobby.arrived[0].Until = time.Now().Add(-time.Second)
+	v.downstairs.arrived[0].Until = time.Now().Add(-time.Second)
 	v.setDoor(true)
 	shows("")
 

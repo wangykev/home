@@ -20,19 +20,19 @@ const (
 	mostArrivals  = 50
 )
 
-// letIn remembers who to welcome. A name can be several people.
-func (v *virtualHome) letIn(names ...string) {
+// toGreet remembers who to welcome. A name can be several people.
+func (v *virtualHome) toGreet(names ...string) {
 	for _, n := range names {
-		v.lobby.arrived = append(v.lobby.arrived, guest{n, time.Now().Add(welcomeWindow)})
+		v.downstairs.arrived = append(v.downstairs.arrived, guest{n, time.Now().Add(welcomeWindow)})
 	}
-	v.lobby.arrived = v.lobby.arrived[max(len(v.lobby.arrived)-mostArrivals, 0):]
+	v.downstairs.arrived = v.downstairs.arrived[max(len(v.downstairs.arrived)-mostArrivals, 0):]
 }
 
 // toWelcome returns who the board should show, or nil if nobody is new.
 func (v *virtualHome) toWelcome(justOpened bool, now time.Time) []string {
 	v.sensor.Lock()
 	defer v.sensor.Unlock()
-	l := &v.lobby
+	l := &v.downstairs
 	var fresh []string
 	for _, g := range l.arrived {
 		if g.Until.After(now) {

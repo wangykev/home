@@ -263,10 +263,17 @@ func (p *panel) carryOutBoth(ctx context.Context, x *exchange, whole bool, parts
 	var failed error
 	worked, spoke := false, false
 	for i, part := range timersFirst(parts) {
-		one := exchange{At: x.At, Question: part, Fresh: x.Fresh, planned: x.planned, part: x.part || whole || i < len(parts)-1}
-		err := p.carryOut(ctx, &one)
+		one := exchange{At: x.At, Question: part, Voice: x.Voice, Fresh: x.Fresh, planned: x.planned, part: x.part || whole || i < len(parts)-1}
+		mode := p.inMommyMode()
+		var err error
+		if !p.asMommy(&one) {
+			err = p.carryOut(ctx, &one)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if on := p.inMommyMode(); on != mode { // "Mommy mode off and turn on the lights." One voice says all of it.
+			x.Voice = map[bool]string{true: mommy}[on]
 		}
 		if err != nil {
 			failed = err

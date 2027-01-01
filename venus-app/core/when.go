@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ const mostWait = 24 * time.Hour // Then it is forgotten, because it would be a s
 type event struct {
 	kind string // timer, door open, door closed, song, music off, tv on or tv off.
 	name string // Which timer, or "it".
+	who  string // Who comes in, if they said. Only the door notices.
 	sure bool   // It can only be that. "When the eggs are done" needs a timer for eggs.
 }
 
@@ -44,6 +46,7 @@ var (
 		{"door open", true, regexp.MustCompile(`^` + onceSo + ` ` + theDoor + ` (?:opens|is open|is opened|gets opened)$`)},
 		{"door open", true, regexp.MustCompile(`^` + onceSo + ` ` + someone + ` (?:opens?|comes? (?:in )?through|walks? (?:in )?through) ` + theDoor + `$`)},
 		{"door open", true, regexp.MustCompile(`^` + onceSo + ` ` + someone + ` (?:comes? in|walks? in|arrives?|gets? here|comes? home|gets? home|gets? back|comes? back|am home|are home|enters?)$`)},
+		{"door open", true, regexp.MustCompile(`^` + onceSo + ` ((?:my )?[a-z]+(?: [a-z]+)?) (?:(?:comes|gets|is|arrives|returns|walks|has come|has gotten) (?:back )?(?:home|here|in|back)|arrives|returns|(?:comes|walks) (?:in )?through ` + theDoor + `|opens ` + theDoor + `)$`)},
 		{"door closed", true, regexp.MustCompile(`^` + onceSo + ` ` + theDoor + ` (?:closes|is closed|shuts|is shut|gets closed)$`)},
 		{"door closed", true, regexp.MustCompile(`^` + onceSo + ` ` + someone + ` (?:closes?|shuts?) ` + theDoor + `$`)},
 		{"tv off", true, regexp.MustCompile(`^` + onceSo + ` (?:the |my )?(?:tv|television) (?:turns off|goes off|is off|is turned off|shuts off)$`)},
@@ -62,7 +65,11 @@ func eventIn(w words) (event, bool) {
 	for _, r := range eventRules {
 		if m := r.says.FindStringSubmatch(k); m != nil {
 			e := event{kind: r.kind, sure: r.sure}
-			if len(m) > 1 {
+			if len(m) > 1 && r.kind == "door open" {
+				if e.who = person(m[1]); e.who == "" {
+					continue
+				}
+			} else if len(m) > 1 {
 				e.name = m[1]
 			}
 			return e, true
@@ -84,6 +91,11 @@ func whenAsked(text string) (do string, e event, ok bool) {
 	for i := 1; i < len(w) && !ok; i++ {
 		if e, ok = eventIn(w[i:]); ok {
 			rest = w[:i]
+			for j := 1; j < len(rest); j++ { // "…when it is done when the timer is done", once Gemini has split it.
+				if again, twice := eventIn(rest[j:]); twice && again.kind == e.kind {
+					rest = rest[:j]
+				}
+			}
 		}
 	}
 	if n := w.opens(phrases("remind me")); n > 0 && !ok { // "Remind me when the timer is done to check the oven."
@@ -107,13 +119,13 @@ func whenAsked(text string) (do string, e event, ok bool) {
 	if len(rest) == 1 && !eventBare[k] || isQuestion(rest) && rest.opens(phrases("tell me", "tell us")) == 0 {
 		return "", event{}, false
 	}
-	if !first && switches(do) == nil {
+	if !first && switches(do) == nil && !greets(do, e.who) {
 		if _, _, both := bothAsked(do); both || maybeSeveral(do) {
 			return "", event{}, false // It belongs to the last of them.
 		}
 	}
 	_, _, every := everythingAsked(do)
-	if !every && !wholeCommand(do) && !asksReminder(do) && rest.opens(otherOrders) == 0 && rest.opens(moreOrders) == 0 && rest.opens(showWords) == 0 && rest.opens(putWords) == 0 && rest.opens(sayWords) == 0 && rest.opens(playWords) == 0 {
+	if !greets(do, e.who) && !every && !wholeCommand(do) && !asksReminder(do) && rest.opens(otherOrders) == 0 && rest.opens(moreOrders) == 0 && rest.opens(showWords) == 0 && rest.opens(putWords) == 0 && rest.opens(sayWords) == 0 && rest.opens(playWords) == 0 {
 		return "", event{}, false
 	}
 	return do, e, true
@@ -138,14 +150,15 @@ func (p *panel) doorNow() (door, bool) {
 
 // wait keeps a request until something happens. It is false when that isn't
 // what was asked.
-func (p *panel) wait(x *exchange, text string) (said string, ok bool, err error) {
+func (p *panel) wait(ctx context.Context, x *exchange, text string) (said string, ok bool, err error) {
 	do, e, ok := whenAsked(text)
 	if !ok {
 		return "", false, nil
 	}
-	one := plan{Do: true, Text: do, After: e.kind, Event: happening[e.kind], At: time.Now().Add(mostWait).Round(0)}
+	one := plan{Do: true, Text: do, Voice: x.Voice, Who: e.who, Greet: greets(do, e.who), After: e.kind, Event: happening[e.kind], At: time.Now().Add(mostWait).Round(0)}
 	done := func(said string) (string, bool, error) { x.Note = "Reminder"; return said, true, nil }
 	_, hasDoor := p.doorNow()
+	why := "I can't tell who it is"
 	switch e.kind {
 	case "timer":
 		var found []timer
@@ -175,6 +188,17 @@ func (p *panel) wait(x *exchange, text string) (said string, ok bool, err error)
 		if !hasDoor {
 			return done("I can't sense the door here yet.")
 		}
+		if e.who != "" {
+			one.Event = "when " + e.who + " comes in"
+		}
+		if name := resident(e.who); name != "" && p.lobby != nil {
+			e.who, one.Who, one.Event = name, name, "when "+name+" comes in"
+			if p.lobby.check(ctx) == nil {
+				one.Lobby, one.Since = true, time.Now().Round(0)
+			} else {
+				why = "The lobby door can't be reached to check who it is"
+			}
+		}
 	case "song", "music off":
 		if p.player == nil || p.player.now().Title == "" || !p.player.now().On {
 			return done("Nothing is playing.")
@@ -190,6 +214,12 @@ func (p *panel) wait(x *exchange, text string) (said string, ok bool, err error)
 	switch {
 	case tells:
 		one.Do, one.Text = false, happened[e.kind]
+		if e.who != "" {
+			one.Text = "somebody came in, maybe " + aboutYou(e.who)
+			if one.Lobby {
+				one.Text = e.who + " is home"
+			}
+		}
 		if e.kind == "timer" {
 			one.Text = "the" + strings.TrimSuffix(strings.TrimPrefix(one.Event, "when the"), " is done") + " is done"
 		}
@@ -208,6 +238,16 @@ func (p *panel) wait(x *exchange, text string) (said string, ok bool, err error)
 	}
 	p.hub.log("good", "Set something to do later")
 	p.hub.wake()
+	if e.who != "" && (one.Do || tells) {
+		what := "tell you"
+		if one.Do {
+			what = toYou(putName(split(lowerFirst(do)), e.who))
+		}
+		if one.Lobby {
+			return done(lobbyPlan(what, e.who))
+		}
+		return done("Okay, I'll " + what + " the next time the door opens. " + why + ", so I'll take it that it's " + aboutYou(e.who) + ".")
+	}
 	switch {
 	case tells:
 		return done("I'll tell you " + one.Event + ".")
@@ -284,7 +324,12 @@ func (p *panel) notice() {
 	is["music off"] = n.musicOff == 3
 	p.welcome(d.Open, is["door open"])
 	n.known, n.door, n.tv, n.music = true, d, tv, music
-	p.happen(func(x plan) bool { return is[x.After] || x.After == "song" && title != "" && title != x.Song })
+	if p.lobby != nil && slices.ContainsFunc(p.plans.snapshot(), func(x plan) bool { return x.Lobby && !x.Done }) {
+		p.lobby.look()
+	}
+	p.happen(func(x plan) bool {
+		return is[x.After] && (!x.Lobby || p.lobby != nil && p.cameIn(x)) || x.After == "song" && title != "" && title != x.Song
+	})
 
 	// A cancelled timer never ends.
 	running := map[string]bool{}

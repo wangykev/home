@@ -26,18 +26,20 @@ function stopSpeaking() {
   window.speechSynthesis?.cancel();
 }
 
+const canSpeak = who => app.mouth || who && app.mommy;
+
 // voiceFor starts making the voice before it is clear that it will be needed.
-function voiceFor(text) {
+function voiceFor(text, who) { // who is mommy, or nothing for the usual voice.
   const stop = new AbortController();
   const res = fetch('/api/say', { method: 'POST', signal: stop.signal,
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, voice: who || '' }) });
   res.catch(() => {}); // Whoever plays it finds out.
   return { stop, res };
 }
 
 // speakAloud carries on after what is being said when more is set. voice is
 // what voiceFor made of the text, if it was asked to.
-function speakAloud(text, more, voice) {
+function speakAloud(text, more, voice, who) {
   if (!more) stopSpeaking();
   if (!text.trim()) return;
   const gen = speaker.gen;
@@ -45,7 +47,7 @@ function speakAloud(text, more, voice) {
   speaker.chain = speaker.chain.then(async () => {
     if (gen !== speaker.gen) { voice?.stop.abort(); return; }
     renderMic(); renderStatus();
-    if (!app.mouth || !await playSpeech(text, gen, voice)) await browserSpeech(text, gen);
+    if (!canSpeak(who) || !await playSpeech(text, gen, voice, who)) await browserSpeech(text, gen);
   }).catch(() => {}).finally(() => {
     speaker.waiting--;
     speaker.quiet = Date.now() + 250; // Let the echo in the room fade.
@@ -54,11 +56,11 @@ function speakAloud(text, more, voice) {
 }
 
 // playSpeech returns false if nothing was heard, so another voice can say it.
-async function playSpeech(text, gen, voice) {
+async function playSpeech(text, gen, voice, who) {
   openSpeaker();
   for (let i = 0; i < 10 && speaker.ctx.state !== 'running'; i++) await later(50);
   if (speaker.ctx.state !== 'running') return false; // Not allowed before a click.
-  voice ||= voiceFor(text);
+  voice ||= voiceFor(text, who);
   speaker.abort = voice.stop;
   let played = false, odd = null;
   try {
@@ -406,7 +408,7 @@ function renderMic() {
   loudness();
   $('mic-note').textContent = mic.note || (!app.ears && !app.hears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
     : (app.hears && !app.hears_local ? `From when you start talking until Venus has answered, recordings go to ${app.hears}. Questions go to Google’s Gemini as text` : app.ears_local ? `Recordings${app.mouth_local ? ' and the voice' : ''} stay on this computer. Questions go to Google’s Gemini as text` : 'While it listens, recordings go to Google’s Gemini')
-      + (app.mouth && !app.mouth_local ? ', and answers to ElevenLabs.' : '.'));
+      + (app.mouth && !app.mouth_local ? ', and answers to ElevenLabs.' : '.') + (app.mommy ? ' In mommy mode, answers go to Fish Audio.' : ''));
   $('mic-note').classList.toggle('error', !!mic.note);
 }
 
@@ -637,6 +639,10 @@ function renderLamps() {
 function renderDoor() {
   const d = status?.door;
   if (!app?.virtual || !d) return;
+  if (app.residents && $('door-in-wrap').hidden) {
+    $('door-in').append(...app.residents.map(name => el('option', { value: name, textContent: name })));
+    $('door-in-wrap').hidden = false;
+  }
   $('door').classList.toggle('open', d.open);
   $('door-state').textContent = `${d.open ? 'Open' : 'Closed'} since ${new Date(d.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
   $('door-move').textContent = d.open ? 'Close the door' : 'Open the door';
@@ -701,6 +707,10 @@ function startRoom() {
   $('mic').addEventListener('click', () => { if (mic.on) { stopSpeaking(); closeMic(); } else openMic(); });
   $('skip').addEventListener('click', stopSpeaking);
   addEventListener('keydown', e => { if (e.key === 'Escape' && speaking()) stopSpeaking(); });
+  $('door-in').addEventListener('change', async e => {
+    if (e.target.value) try { await call('POST', '/api/door', { in: e.target.value }); } catch (err) { $('door-state').textContent = err.message; }
+    setTimeout(() => { $('door-in').value = ''; }, 1500); // So the same one can come home again.
+  });
   $('door-move').addEventListener('click', async () => {
     try { status.door = await call('POST', '/api/door', { open: !status.door.open }); } catch (err) { $('door-state').textContent = err.message; return; }
     renderDoor();

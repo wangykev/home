@@ -57,7 +57,7 @@ async function call(method, path, body, signal, early) {
         text += value;
         for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
           data = JSON.parse(text.slice(0, end));
-          if (data.early) early(data.early);
+          if (data.early) early(data.early, data.voice);
         }
       }
       if (!data.exchange && !data.error) data = { error: 'Core stopped before the answer was finished. Try again.' };
@@ -269,7 +269,7 @@ function announcePlans() {
     rang.add('p' + p.id);
     if (ago(p) > 30000) continue;
     $('ringing').textContent = p.say;
-    if ($('speak').checked || mic.on || !p.do) say(p.say, true);
+    if ($('speak').checked || mic.on || !p.do) say(p.say, true, null, p.voice);
   }
   return (status.plans || []).some(p => p.done && ago(p) < p.ring * 1000);
 }
@@ -478,19 +478,19 @@ async function ask(text, spoken, first = '', crowd = false) { // spoken answers 
   let told = '', shown = null, voiced = Promise.resolve();
   const signal = asking.signal;
   carry.first = spoken ? text : '';
-  const aloudLater = (words, more) => {
-    const voice = spoken && words.trim() && !more && app.virtual && app.mouth ? voiceFor(words) : null;
-    voiced = voiced.then(() => !spoken || heldBack(signal)).then(ok => { if (ok && words) say(words, more, voice); else voice?.stop.abort(); });
+  const aloudLater = (words, more, who) => {
+    const voice = spoken && words.trim() && !more && app.virtual && canSpeak(who) ? voiceFor(words, who) : null;
+    voiced = voiced.then(() => !spoken || heldBack(signal)).then(ok => { if (ok && words) say(words, more, voice, who); else voice?.stop.abort(); });
   };
   try {
-    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd }, signal, start => {
+    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd }, signal, (start, who) => {
       told = start;
       answer.className = 'a';
       answer.textContent = start;
       pending.append(el('p', { className: 'from', textContent: 'Finding out more…' }));
       toBottom();
       showSaid(text, start);
-      if (aloud()) aloudLater(start);
+      if (aloud()) aloudLater(start, false, who);
     });
     app.exchanges.push(res.exchange);
     app.remembered = res.remembered;
@@ -503,7 +503,7 @@ async function ask(text, spoken, first = '', crowd = false) { // spoken answers 
     setTimeout(renderStatus, 2600);
     showSaid(text, res.exchange.to === 'board' ? 'On the board' : res.exchange.answer);
     const quiet = !aloud() || res.exchange.to === 'board';
-    aloudLater(quiet ? '' : told ? res.exchange.answer.slice(told.length) : res.exchange.answer, !!told);
+    aloudLater(quiet ? '' : told ? res.exchange.answer.slice(told.length) : res.exchange.answer, !!told, res.exchange.voice);
     await voiced;
     if (signal.aborted && carry.next) { app.exchanges.pop(); shown.forEach(n => n.remove()); app.talk = -1; }
   } catch (err) {
@@ -560,8 +560,8 @@ function localVoice() {
   return all.find(v => v.default) || all[0];
 }
 const hush = () => stopSpeaking();
-function say(text, more, made) { // more carries on after what is being said. made is its voice, if that was started early.
-  if (app?.virtual) { speakAloud(text, more, made); return; }
+function say(text, more, made, who) { // more carries on after what is being said. made is its voice, if that was started early.
+  if (app?.virtual) { speakAloud(text, more, made, who); return; }
   const voice = localVoice();
   if (!voice) return;
   if (!more) hush();

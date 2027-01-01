@@ -113,7 +113,7 @@ func TestFrontDoor(t *testing.T) {
 			t.Errorf("%q = %q, want %q", q, x.Answer, want)
 		}
 	}
-	shut := func() { v.sensor.Lock(); v.lobby.open = time.Time{}; v.sensor.Unlock() }
+	shut := func() { v.sensor.Lock(); v.downstairs.open = time.Time{}; v.sensor.Unlock() }
 
 	is("unlock the front door", "unlocked for a few seconds")
 	if v.entry().Open == nil {
