@@ -168,7 +168,7 @@ func numbered(w words, level int) {
 // sound instead of 30 when the sentence fits. That halves the wait.
 func quickWhisper(pcm []byte) []string {
 	flags := []string{"-t", strconv.Itoa(min(max(runtime.NumCPU()/2, 1), 8))}
-	if len(pcm) < 14*16000*2 {
+	if len(pcm) < shortSpeech {
 		flags = append(flags, "-ac", "768")
 	}
 	return flags
@@ -388,7 +388,8 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 	last := p.chat.lastText
 	p.chat.mu.Unlock()
 	text = heard(text)
-	send(w, http.StatusOK, map[string]any{"text": text, "wait": replies(last, text)})
+	wait := replies(last, text)
+	send(w, http.StatusOK, map[string]any{"text": text, "wait": wait, "ends": whole(text, wait)})
 }
 
 // sayAloud streams one reply as 16 kHz mono S16_LE.
@@ -473,6 +474,7 @@ func (p *panel) mountRoom(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("POST /api/hear", p.guard(p.hear))
 	mux.HandleFunc("POST /api/turn", p.guard(p.turnEnd))
+	mux.HandleFunc("POST /api/more", p.guard(p.more))
 	mux.HandleFunc("POST /api/say", p.guard(p.sayAloud))
 	mux.HandleFunc("POST /api/door", p.guard(p.moveDoor))
 }
@@ -544,6 +546,10 @@ func virtualPanel() *panel {
 	keys := geminiKeys()
 	if c.ears = whisperWith(model, quickWhisper); c.ears != nil {
 		c.earsLocal = true
+		if s := whisperNearby(model); s != nil {
+			c.ears, c.earsServer = s.or(c.ears), s
+			go s.wake()
+		}
 	} else if len(keys) > 0 {
 		c.ears = geminiEars(keys...)
 		log.Print("Whisper isn't installed, so recordings go to Gemini and use up its daily limit. The README has the steps.")

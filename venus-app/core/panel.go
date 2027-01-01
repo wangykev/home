@@ -60,6 +60,7 @@ type panelConfig struct {
 	room       *virtualHome      // Virtual mode's pretend living room, or nil.
 	ears       transcriber       // For the browser's microphone in virtual mode, or nil.
 	earsLocal  bool              // Recordings stay on this computer.
+	earsServer *whisperServer    // Ends with Core, or nil.
 	mouth      speechSynthesizer // For the browser's speaker in virtual mode, or nil.
 	mouthLocal bool              // It speaks on this computer.
 	turns      turnScorer        // Hears whether a sentence is finished, or nil.
@@ -118,9 +119,10 @@ type panel struct {
 	home      *homeLink
 	digest    [32]byte
 	streams   atomic.Int32
-	unmuted   int      // The volume before muting. Held with chat.turn.
-	pick      songPick // The last song asked for, in case it was wrong. Held with chat.turn.
-	lastMedia string   // "Music" or "TV", whichever was used last. Held with chat.turn.
+	unmuted   int         // The volume before muting. Held with chat.turn.
+	pick      songPick    // The last song asked for, in case it was wrong. Held with chat.turn.
+	lastMedia string      // "Music" or "TV", whichever was used last. Held with chat.turn.
+	before    *checkpoint // From before the last spoken request. Held with chat.turn.
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -630,6 +632,8 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
 		Text   string `json:"text"`
 		Stream bool   `json:"stream"` // Send the start of a slow answer first, on its own line.
+		Spoken bool   `json:"spoken"` // They may carry on, which takes it back.
+		First  string `json:"first"`  // What they had asked before they carried on.
 	}
 	if !receive(w, r, &body) {
 		return
@@ -655,6 +659,12 @@ func (p *panel) ask(w http.ResponseWriter, r *http.Request, _ *session) {
 		return
 	}
 	defer p.leave()
+	if c := p.before; c != nil && body.First != "" && c.question == body.First {
+		p.takeBack(r.Context(), c, split(strings.TrimPrefix(text, unended(body.First))).opens(takesBack) > 0)
+	}
+	if p.before = nil; body.Spoken {
+		p.before = p.remember(r.Context(), text)
+	}
 	done := exchange{Question: text}
 	started := false
 	if body.Stream {
@@ -774,7 +784,7 @@ func (p *panel) mount(mux *http.ServeMux) {
 			log.Printf("write panel: %v", err)
 		}
 	})
-	for _, name := range []string{"app.css", "app.js", "room.js", "mic.js", "icon.svg"} {
+	for _, name := range []string{"app.css", "app.js", "room.js", "turns.js", "mic.js", "icon.svg"} {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, assets, name)

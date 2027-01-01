@@ -176,6 +176,15 @@ select { font: inherit; color: inherit; min-height: 40px; padding: 0 8px; border
 .mic button { min-height: 48px; }
 .mic .note { font-size: .82rem; }
 .mic .error { color: var(--bad); }
+.trial { max-height: 60%; overflow: auto; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.trial h2 { font-size: 1.1rem; font-weight: 650; }
+.trial .say { margin: 12px 0; font-size: 1.5rem; }
+.trial .marks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.trial .marks [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.trial ol { margin: 12px 0 0; padding: 0; list-style: none; }
+.trial li { padding: 12px 0; border-top: 1px solid var(--line); }
+.trial .heard { font-weight: 600; }
+.trial .cut .heard { color: var(--bad); }
 .scene { --ambient: 0; position: relative; isolation: isolate; border-radius: var(--radius); padding: 24px 20px; background: #14161c; color: #eceef3; overflow: hidden; }
 .scene::before { content: ""; position: absolute; inset: 0; z-index: -1; opacity: var(--ambient); transition: opacity .4s; background: linear-gradient(color-mix(in srgb, var(--mood, #ffd98a) 24%, #14161c), color-mix(in srgb, var(--mood, #ffd98a) 38%, #14161c)); }
 .scene .flaps.wide { margin: 0 auto; box-shadow: 0 8px 24px #0008; }

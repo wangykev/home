@@ -85,6 +85,7 @@ func (j *turnJudge) open() error {
 	j.in, j.out, j.stop = in, lines, cmd.Process.Kill
 	if line, err := j.line(20 * time.Second); err != nil || line != "ready" {
 		j.close()
+		j.failed = time.Now()
 		return noTurn
 	}
 	return nil
@@ -97,7 +98,7 @@ func (j *turnJudge) close() {
 		for range rest {
 		}
 	}(j.out)
-	j.in, j.failed = nil, time.Now()
+	j.in = nil
 }
 
 func (j *turnJudge) line(wait time.Duration) (string, error) {
@@ -125,7 +126,7 @@ func (j *turnJudge) score(pcm []byte) (float64, error) {
 	_, err := j.in.Write(append(binary.LittleEndian.AppendUint32(nil, uint32(len(pcm))), pcm...))
 	line := ""
 	if err == nil {
-		line, err = j.line(2 * time.Second)
+		line, err = j.line(5 * time.Second) // A busy computer is slow, not broken. The page stops waiting before this.
 	}
 	n, bad := strconv.ParseFloat(line, 64)
 	if err != nil || bad != nil {

@@ -26,16 +26,26 @@ function stopSpeaking() {
   window.speechSynthesis?.cancel();
 }
 
-// speakAloud carries on after what is being said when more is set.
-function speakAloud(text, more) {
+// voiceFor starts making the voice before it is clear that it will be needed.
+function voiceFor(text) {
+  const stop = new AbortController();
+  const res = fetch('/api/say', { method: 'POST', signal: stop.signal,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+  res.catch(() => {}); // Whoever plays it finds out.
+  return { stop, res };
+}
+
+// speakAloud carries on after what is being said when more is set. voice is
+// what voiceFor made of the text, if it was asked to.
+function speakAloud(text, more, voice) {
   if (!more) stopSpeaking();
   if (!text.trim()) return;
   const gen = speaker.gen;
   speaker.waiting++;
   speaker.chain = speaker.chain.then(async () => {
-    if (gen !== speaker.gen) return;
+    if (gen !== speaker.gen) { voice?.stop.abort(); return; }
     renderMic(); renderStatus();
-    if (!app.mouth || !await playSpeech(text, gen)) await browserSpeech(text, gen);
+    if (!app.mouth || !await playSpeech(text, gen, voice)) await browserSpeech(text, gen);
   }).catch(() => {}).finally(() => {
     speaker.waiting--;
     speaker.quiet = Date.now() + 250; // Let the echo in the room fade.
@@ -44,15 +54,15 @@ function speakAloud(text, more) {
 }
 
 // playSpeech returns false if nothing was heard, so another voice can say it.
-async function playSpeech(text, gen) {
+async function playSpeech(text, gen, voice) {
   openSpeaker();
   for (let i = 0; i < 10 && speaker.ctx.state !== 'running'; i++) await later(50);
   if (speaker.ctx.state !== 'running') return false; // Not allowed before a click.
-  speaker.abort = new AbortController();
+  voice ||= voiceFor(text);
+  speaker.abort = voice.stop;
   let played = false, odd = null;
   try {
-    const res = await fetch('/api/say', { method: 'POST', signal: speaker.abort.signal,
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    const res = await voice.res;
     if (!res.ok) return false;
     const reader = res.body.getReader();
     for (;;) {
@@ -131,9 +141,54 @@ function closeMic(note = '') {
   renderMic(); renderStatus();
 }
 
+/* Somebody may carry on: "add milk… and eggs". So Venus keeps listening until
+   it speaks, and holds its answer while they talk. Core decides whether what
+   they add belongs to the request or is for somebody else in the room. */
+
+const MORE = 3000, SETTLED = 1600; // After their last word, in ms.
+const listenUntil = last => Math.max(last + MORE, Date.now() + 1500); // Also after a long wait.
+const carry = { first: '', last: 0, until: 0, peak: 0, since: 0, judging: false, next: null };
+
+const mayCarry = () => !!asking && !!carry.first && !speaking();
+const carrying = () => (carry.judging || !!turnBuffer.frames) && Date.now() - carry.since < 8000
+  || Date.now() < carry.until && turnBuffer.recent.filter(Boolean).length > 1; // The start of a word.
+
+// heldBack waits until it is clear that they have nothing to add. It returns
+// false if they did, so this answer isn't needed.
+async function heldBack(signal) {
+  while (!signal.aborted && mic.on && carry.first && (carrying() || Date.now() < carry.last + SETTLED)) await later(40);
+  return !signal.aborted;
+}
+
+// addMore is called with what they said next.
+async function addMore(text, last, peak) {
+  const first = carry.first, job = asking;
+  // Somebody across the room, or a TV.
+  if (peak < carry.peak * .2) return;
+  carry.judging = true;
+  try {
+    const got = await call('POST', '/api/more', { first, second: text });
+    if (asking !== job || carry.first !== first || got.what === 'no') return;
+    carry.first = '';
+    carry.next = { text: got.text, first: got.what === 'join' ? first : '', last, peak };
+    if (got.what === 'join') job.abort();
+  } catch { /* Then only the first part counts. */ } finally { carry.judging = false; }
+}
+
+// nextPart asks what they added, once the request before it is over.
+async function nextPart() {
+  const next = carry.next;
+  carry.next = null;
+  if (!next) return;
+  if (!next.first) while (speaking()) await later(50);
+  if (asking) return;
+  Object.assign(carry, { last: next.last, until: listenUntil(next.last), peak: next.peak });
+  ask(next.text, true, next.first);
+}
+
 function resetTurn() {
   turnBuffer.pause?.stop.abort();
-  Object.assign(turnBuffer, { before: [], frames: null, voiced: 0, silent: 0, recent: [], pause: null });
+  Object.assign(turnBuffer, { before: [], frames: null, peak: 0, voiced: 0, silent: 0, recent: [], pause: null });
 }
 
 function setMic(state) {
@@ -161,14 +216,15 @@ function background() {
 function hearFrame({ pcm, level }) {
   if (!mic.on) return;
   const t = turnBuffer;
-  if (asking || speaking() || Date.now() < speaker.quiet) {
+  const more = mayCarry();
+  if (asking && !more || speaking() || Date.now() < speaker.quiet) {
     if (t.frames || t.before.length) resetTurn();
     setMic(speaking() ? 'speaking' : asking ? 'thinking' : 'follow_up');
     return;
   }
   t.floor = Math.min(level < t.floor ? level : t.floor * 1.01 + 1e-6, .03);
   if (!t.frames) {
-    setMic('follow_up');
+    setMic(more ? 'thinking' : 'follow_up');
     t.before.push(pcm);
     if (t.before.length > 14) t.before.shift();
     t.levels.push(level);
@@ -176,19 +232,23 @@ function hearFrame({ pcm, level }) {
     const back = background();
     t.recent.push(level > Math.max(.012, t.floor * 3.5, back * 1.6));
     if (t.recent.length > 6) t.recent.shift();
-    if (t.recent.filter(Boolean).length < 4) return;
+    if (t.recent.filter(Boolean).length < 4 || more && (carry.judging || Date.now() > carry.until)) return;
+    if (more) carry.since = Date.now();
     t.frames = t.before; t.before = []; t.voiced = 4; t.silent = 0; t.recent = []; t.back = back; t.voice = 0; t.levels.splice(-10);
     mic.note = '';
+    if (trial) trialBegan();
     setMic('capturing');
     return;
   }
   t.frames.push(pcm);
+  t.peak = Math.max(level, t.peak);
   t.voice = Math.max(level, t.voice * .995); // Anything far quieter than their voice is something else.
   const loud = level > Math.max(.008, t.floor * 2.5, t.back * 1.4, t.voice * .1), full = t.frames.length * FRAME_MS > LONGEST;
   t.recent.push(loud);
   if (t.recent.length > 6) t.recent.shift();
   // Once a pause is being judged, a click or a breath doesn't end it. A word does.
   if (loud && !full && (!t.pause || t.recent.filter(Boolean).length >= 3)) {
+    if (trial && t.pause) trialWent(t.pause, t.silent);
     t.voiced++; t.silent = 0;
     t.pause?.stop.abort();
     t.pause = null;
@@ -211,13 +271,14 @@ const joined = frames => {
 // they are ready by the time that is clear. Gemini's ears have a daily limit, so
 // they wait until then.
 function judge(frames) {
-  const p = { stop: new AbortController(), score: app.turns ? null : 1, text: null, wait: 0, hearing: false, frames };
+  const p = { stop: new AbortController(), score: app.turns ? null : 1, text: null, wait: 0, ends: 0, hearing: false, frames };
   if (app.turns) {
     sendAudio('/api/turn', joined(frames.slice(-249)), p.stop.signal).then(d => { p.score = d.finished; }, () => { p.score = 1; p.plain = true; });
   }
   p.hear = () => {
     p.hearing = true;
-    sendAudio('/api/hear', joined(frames), p.stop.signal).then(d => { p.text = d.text; p.wait = d.wait; }, err => {
+    const from = Date.now();
+    sendAudio('/api/hear', joined(frames), p.stop.signal).then(d => { p.text = d.text; p.wait = d.wait; p.ends = d.ends; p.took = Date.now() - from; }, err => {
       if (err.name === 'AbortError') return;
       p.text = '';
       p.error = err instanceof TypeError || err.name === 'TimeoutError' ? 'Can’t reach Core. Check that it’s running.' : err.message;
@@ -235,10 +296,15 @@ async function sendAudio(path, audio, signal) {
   return data;
 }
 
+const sooner = p => p.ends && (p.ends <= 800 || p.score >= .1);
+
 // patience is how much silence ends a sentence, in ms.
 function patience(p) {
-  if (!app.turns || p.plain) return p.wait || 800;
+  if (!app.turns) return p.wait || 800;
+  if (p.plain) return p.wait || 1500; // It should have been judged, so don't guess that they finished.
   if (p.score >= .5) return p.wait || 400;
+  // The words are whole. A question also has to sound like it could be over.
+  if (sooner(p)) return p.ends;
   return p.wait || p.score < .1 ? 3000 : 2000;
 }
 
@@ -253,11 +319,15 @@ function settle(full) {
     return;
   }
   if (!over && t.silent < patience(p)) return;
-  const text = p.text;
-  if (p.error) mic.note = p.error;
+  const text = p.text, last = Date.now() - t.silent, peak = t.peak, more = mayCarry();
+  if (p.error && !more) mic.note = p.error;
+  if (trial) trialEnded(p, t.silent);
   resetTurn();
   renderMic();
-  if (text) ask(text, true); else setMic('follow_up');
+  if (more) { if (text) addMore(text, last, peak); return; }
+  if (!text || trial) { setMic('follow_up'); return; }
+  Object.assign(carry, { last, until: listenUntil(last), peak });
+  ask(text, true);
 }
 
 function renderMic() {

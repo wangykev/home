@@ -113,6 +113,9 @@ func main() {
 		if v, ok := p.mouth.(*pocketSpeech); ok {
 			helpers = append(helpers, v)
 		}
+		if p.earsServer != nil {
+			helpers = append(helpers, p.earsServer)
+		}
 		if s, ok := p.player.(*spotifyPlayer); ok {
 			helpers = append(helpers, s)
 		}

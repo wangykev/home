@@ -391,3 +391,15 @@ func TestCooking(t *testing.T) {
 	}
 	t.Logf("guide:\n%s", p.chat.guide().text())
 }
+
+func TestLength(t *testing.T) {
+	for d, want := range map[time.Duration]string{330 * time.Second: "5 minutes and 30 seconds", 5400 * time.Second: "1 hour and 30 minutes",
+		3661 * time.Second: "1 hour, 1 minute and 1 second", 45 * time.Second: "45 seconds", time.Hour: "1 hour", 0: "1 second"} {
+		if got := length(d); got != want {
+			t.Errorf("%v = %q, want %q", d, got, want)
+		}
+	}
+	if got := lengthName(330 * time.Second); got != "5 minute and 30 second timer" {
+		t.Errorf("name = %q", got)
+	}
+}
