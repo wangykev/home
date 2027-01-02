@@ -98,6 +98,7 @@ class Live:
         self.count = 0
         self.adding = False  # The request is over, and this is for what they add.
         self.peak = 0.0
+        self.tap = None  # Hears when the gate opens and shuts, for a test report.
         self.held = bytearray()
         self.queue = Queue()
         self.worker = Thread(target=self._send, name="venus-live", daemon=True)
@@ -179,6 +180,7 @@ class Live:
         self.delayed = deque()
         self.recent = deque(maxlen=6)
         self.passing = self.going = self.since = self.judged = self.onset = self.near = 0
+        self.gate = False
 
     def more(self, frame, audible):
         """Core's verdict about what they added, once there is one. Never makes the caller wait."""
@@ -212,6 +214,9 @@ class Live:
                     self.onset = now
             if near and (now < self.until or self.going):
                 self.passing = now + .7
+            if audible and self.tap and self.gate != (now < self.passing):
+                self.gate = not self.gate
+                self.tap("gate", open=self.gate, level=round(level, 4), request=round(self.peak, 4))
             self.delayed.append((one, audible))
             while len(self.delayed) > (AHEAD if audible else 0):
                 one, over = self.delayed.popleft()

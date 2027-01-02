@@ -88,6 +88,24 @@ With `elevenlabs.key`, Jessica speaks, otherwise Eve does. You don't need Home A
 **Before each request, press Enter on the Pi or "Hey Venus" on the page**, wait for the ring to light
 up, and talk. Press Ctrl+C when you are done. It then shows how long each step took.
 
+**It records.** Each run saves the sound and words of every request on the Pi, from 3 seconds before it
+until 8 seconds after, so tell anybody nearby. **When something goes wrong, type what happened in that
+terminal and press Enter**, such as `she answered the TV`. The note is saved with the time.
+At the end it packs everything into one `venus-report-….tar.gz` and prints the `scp` line that copies it
+to your Mac. Send that file to Kevin privately, and never put it on GitHub. It is about 1 MB a request.
+
+| In the report | For |
+| --- | --- |
+| `sound/` | What the ReSpeaker heard on the left, and what Venus played on the right |
+| `events.jsonl` | Each decision with its time: what was heard, how finished it sounded, what was ignored and why, and your notes |
+| `latency.jsonl`, `times.txt` | How long each step took |
+| `health.csv` | The Pi's temperature, load and memory every 5 seconds |
+| `about.txt` | The version, the Pi, the ReSpeaker's firmware and whether its echo cancelling works. Keys aren't in it, only which ones exist |
+| `core.log`, `screen.txt`, `errors.txt` | What the programs printed |
+
+`bash voice/virtual-pi.sh --no-recording` keeps only the times, logs and `about.txt`. Delete the
+`reports` folder on the Pi when you're done with it.
+
 | | Say or do | Expect |
 | --- | --- | --- |
 | a | Turn on the lights. Then "what's the capital of France?" | The lights on the page turn on. She answers through the ReSpeaker |
@@ -100,7 +118,7 @@ up, and talk. Press Ctrl+C when you are done. It then shows how long each step t
 | h | Look up the tallest building in Austin. Then "tell me the news" | "Let me look that up" comes first |
 | i | Remind me in one minute to call the dentist | It chimes, and she says it by herself |
 | j | When the door opens, turn off the lights. Then press **Open the door** on the page | The lights turn off |
-| k | At least 20 requests in total, half of them questions, then Ctrl+C | The table of times. **Send it to Kevin** |
+| k | At least 20 requests in total, half of them questions, then Ctrl+C | The table of times, and the report. **Send the report to Kevin** |
 
 Also do [Talking over music](#talking-over-music), which needs only the ReSpeaker.
 

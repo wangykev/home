@@ -125,16 +125,22 @@ func echoed(heard, said string) bool {
 }
 
 // judge decides what becomes of the words added to request id, and returns what
-// to tell Voice, or nil to ignore them.
+// to tell Voice. An "ignored" message says why nothing comes of them.
 func (s *saying) judge(ctx context.Context, carry carrier, id, first, second, whole string) map[string]any {
 	at, text, began, _, _ := s.now()
 	over := at == id && !began.IsZero()
+	ignored := func(why string) map[string]any {
+		return map[string]any{"type": "ignored", "session_id": id, "text": short(printable(second), maxShown), "why": why}
+	}
 	if at == id && echoed(second, text) {
-		return nil
+		return ignored("her own words")
 	}
 	what, added := carry(ctx, first, second, over)
-	if what == carryNo || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return nil
+	}
+	if what == carryNo {
+		return ignored("not for her")
 	}
 	_, text, began, ended, stop := s.now() // It may have been answered meanwhile.
 	left := time.Duration(len(strings.Fields(text))) * perWord

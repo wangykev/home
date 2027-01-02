@@ -55,7 +55,7 @@ func TestWhatBecomesOfAnAddition(t *testing.T) {
 			s.played("a")
 		}
 		m := s.judge(context.Background(), func(context.Context, string, string, bool) (string, string) { return x.what, x.second }, "a", "first", x.second, "first "+x.second)
-		if m["what"] != x.want {
+		if m["what"] != x.want || (x.want == nil) != (m["type"] == "ignored") {
 			t.Errorf("%s: %v", x.name, m)
 		}
 	}

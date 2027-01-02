@@ -109,7 +109,9 @@ func (v *liveVoice) begin(outer context.Context, id string) {
 				}
 				if m := v.more(id, first, added(first, s), s); m != nil && v.hears(id) {
 					v.tell(m)
-					v.end() // One addition is enough.
+					if m["type"] == "more" {
+						v.end() // One addition is enough.
+					}
 				}
 			}()
 		}, func(on bool) { v.tell(map[string]any{"type": "going", "session_id": id, "on": on}) })

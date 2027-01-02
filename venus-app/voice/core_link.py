@@ -42,7 +42,8 @@ def credentials():
 class Channel:
     """A fresh bounded mailbox for each handshake. Never reuse after disconnect."""
 
-    def __init__(self):
+    def __init__(self, tap=None):
+        self.tap = tap  # Gets each message that isn't sound, for a test report.
         self.lock = Lock()
         self.pending = deque()
         self.failed = False
@@ -97,6 +98,8 @@ class Channel:
                 raise ConnectionError("output overflow")
             if self.pending:
                 _, _, data, queued = self.pending.popleft()
+                if self.tap and isinstance(data, str):
+                    self.tap("to_core", data)
                 if monotonic() - queued > 1:
                     raise TimeoutError("stalled output")
                 return data
@@ -115,7 +118,9 @@ class Channel:
                     self.speech += raw
             return
         reply = json.loads(raw)
-        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing", "words", "listened", "judge", "more", "going", "wait", "notice", "wake"):
+        if self.tap:
+            self.tap("from_core", raw)
+        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing", "words", "listened", "judge", "more", "going", "wait", "notice", "wake", "ignored"):
             raise ValueError("unexpected Core response")
         if reply["type"] == "ringing":
             self.ringing = reply.get("on") is True
@@ -132,6 +137,8 @@ class Channel:
         if reply["type"] == "more":
             self.more = reply
             return
+        if reply["type"] == "ignored":
+            return  # Only for a test report.
         if reply["type"] == "wake":
             self.wake = True
             return
@@ -222,6 +229,7 @@ class Link:
         self.ring = ring  # Ask to hear about ringing timers.
         self.keep = keep  # Outlast Core restarts, and start without it.
         self.channel = None
+        self.tap = None
         self.stop = Event()
         self.started = Event()
         self.error = "Core handshake timed out. Check the tunnel and port."
@@ -266,7 +274,7 @@ class Link:
                         raise ValueError("incompatible ready")
                     self.spoken = self.wanted and "tts" in got
                     delay, problem = 0.25, None
-                    channel = Channel()
+                    channel = Channel(self.tap)
                     channel.listens = "listen" in got
                     self.channel = channel
                     print(f"Core ready | {label}", flush=True)

@@ -285,17 +285,24 @@ class Conversation:
             self._enter("THINKING", "speech ended")
 
 
-def enter_key(session):
-    """Each Enter starts a request."""
+def keyboard(session, diary):
+    """Enter starts a request. Words before it are a note for the test report."""
     def wait():
-        while os.read(0, 1024):  # sys.stdin could crash Python when it ends meanwhile.
-            session.press()
+        while line := os.read(0, 1024):  # sys.stdin could crash Python when it ends meanwhile.
+            text = line.decode(errors="replace").strip()
+            if text and diary:
+                diary.note("person", text=text)
+                print("       NOTED", flush=True)
+            elif not text:
+                session.press()
 
     Thread(target=wait, name="venus-enter", daemon=True).start()
 
 
-def run(config, detector, seconds, show=None, link=None, whisper=None, judge=None):
+def run(config, detector, seconds, show=None, link=None, whisper=None, judge=None, diary=None):
     def notify(state, reason):
+        if diary:
+            diary.note("state", state=state, why=reason)
         if show is not None:
             show(state.lower())
         color = config["ring"]["colors"][state.lower()]
@@ -314,13 +321,18 @@ def run(config, detector, seconds, show=None, link=None, whisper=None, judge=Non
             "spoken replies" if whisper.play else "terminal replies")
     length = "until stopped" if seconds == inf else f"for {seconds}s"
     print(f"Starting mic {length} | {mode} | {output} | Ctrl+C to stop")
+    def gap():
+        if diary:
+            diary.note("microphone_interrupted")
+        session.gap()
+
     by_hand = isinstance(detector, Button)
     notify("IDLE", "press Enter, or Hey Venus on the page" if by_hand else "say Hey Venus")
-    if by_hand:
-        enter_key(session)
+    if by_hand or diary:
+        keyboard(session, diary)
     try:
         with closing(capture(session.buffer, config["audio"]["device"], seconds,
-                             on_gap=session.gap)) as frames:
+                             on_gap=gap)) as frames:
             for frame in frames:
                 if whisper:
                     whisper.feed(session, frame)
@@ -353,6 +365,8 @@ def main():
                         help="listen until stopped, through Core restarts. Needs --venus")
     action.add_argument("--check-config", action="store_true", help="validate without the mic")
     parser.add_argument("--ring", action="store_true", help="drive the ReSpeaker LEDs during capture")
+    parser.add_argument("--save", type=Path, metavar="FOLDER",
+                        help="save the sound, words and timing of each request there. Needs --venus")
     parser.add_argument("--button", action="store_true",
                         help="Enter or the page starts a request instead of the wake word. Needs --venus")
     output = parser.add_mutually_exclusive_group()
@@ -373,8 +387,8 @@ def main():
         parser.error("--ring, --core, --gemini, --venus and --whisper require the mic")
     if args.always and not args.venus:
         parser.error("--always requires --venus")
-    if args.button and not args.venus:
-        parser.error("--button requires --venus")
+    if (args.button or args.save) and not args.venus:
+        parser.error("--button and --save require --venus")
     if args.seconds is not None and not 1 <= args.seconds <= 60:
         parser.error("--seconds must be 1–60")
     if args.always:
@@ -422,7 +436,18 @@ def main():
                   connection as link, lights as show):
                 if args.silence_ms is None and whisper and (whisper.chat or whisper.link):
                     whisper.listen(ear)
-                return run(config, detector, args.seconds, show, link=link, whisper=whisper, judge=ear)
+                if not args.save:
+                    return run(config, detector, args.seconds, show, link=link, whisper=whisper, judge=ear)
+                from diary import Diary, Screen
+                with closing(Diary(args.save)) as diary:
+                    screen = sys.stdout = Screen(sys.stdout, args.save / "screen.txt")
+                    try:
+                        diary.note("settings", settings=config)
+                        whisper.save(diary)
+                        return run(config, detector, args.seconds, show, link=link, whisper=whisper, judge=ear, diary=diary)
+                    finally:
+                        screen.flush()
+                        sys.stdout = screen.real
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, ValueError, yaml.YAMLError) as error:

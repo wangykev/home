@@ -76,6 +76,7 @@ class HandsFree:
         self.received = 0
         self.silent = 0  # When Venus last made a sound.
         self.notice = None  # The reminder being said.
+        self.diary = None  # Saves everything for a test report.
 
     def listen(self, judge):
         self.live = live(lambda: self.chat, judge, self.said)
@@ -215,7 +216,19 @@ class HandsFree:
                 session.notify("IDLE", "connected to Core, say Hey Venus")
         return current is not None
 
+    def save(self, diary):
+        self.diary = diary
+        for source in (self.link, self.chat, self.link and self.link.channel):
+            if source:
+                source.tap = diary.message
+        if self.live:
+            self.live.tap = diary.note
+        self.play = self.play and diary.player(self.play)
+        self.bell = self.bell and diary.player(self.bell)
+
     def feed(self, session, frame):
+        if self.diary:
+            self.diary.frame(frame, session.state, getattr(session.detector, "score", None))
         self.step(session, frame)
         self.ring(session)
         self.remind(session)

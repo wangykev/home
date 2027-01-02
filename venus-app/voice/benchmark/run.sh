@@ -51,9 +51,10 @@ if [[ $trial != tune ]]; then
 fi
 if [[ $trial == gemini ]]; then
     tmp=$(mktemp -d)
-    trap 'unlink "$tmp/venus-core" 2>/dev/null || true; rmdir "$tmp"' EXIT
+    trap 'rm -f "$tmp/venus-core" "$tmp/commit"; rmdir "$tmp"' EXIT
+    { git rev-parse HEAD && git status --short; } > "$tmp/commit" 2>/dev/null || echo unknown > "$tmp/commit"
     (cd core && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -o "$tmp/venus-core" .)
-    files+=(voice/chat.sh voice/get-voice.sh voice/get-spotify.sh voice/virtual-pi.sh)
+    files+=(voice/chat.sh voice/get-voice.sh voice/get-spotify.sh voice/virtual-pi.sh voice/diary.py)
 fi
 sha=$(sed -n 's/^sha=//p' voice/get-whisper.sh)
 [[ $sha =~ ^[0-9a-f]{64}$ ]] || exit 1
@@ -70,7 +71,7 @@ if [[ -n ${VENUS_SSH_CONTROL:-} ]]; then
 fi
 {
     extra=()
-    if [[ $trial == gemini ]]; then extra=(-C "$tmp" venus-core); fi
+    if [[ $trial == gemini ]]; then extra=(-C "$tmp" venus-core commit); fi
     COPYFILE_DISABLE=1 tar --format ustar -cf - "${files[@]}" ${extra[@]+"${extra[@]}"} | base64 | tr -d '\n'
     printf '\n%s\n' "$clips"
 } | "${remote[@]}" "$1" \
