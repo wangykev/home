@@ -35,6 +35,21 @@ def load_model(path: Path, digest: str) -> MicroWakeWord:
     return MicroWakeWord.from_config(path)
 
 
+class Button:
+    """In place of the wake word, until there is a model. Conversation.press starts each request."""
+
+    wakes = gaps = 0
+
+    def gap(self):
+        self.gaps += 1
+
+    def reset(self):
+        pass
+
+    def feed(self, frame, *, armed=True):
+        return False
+
+
 class Detector:
     """Advance one 10 ms frame at a time. WebRTC speech gating is independent."""
 

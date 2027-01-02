@@ -61,6 +61,7 @@ class Channel:
         self.going = None  # Whether they seem to be adding something.
         self.line = None  # Said before an answer that takes a while.
         self.spoke = None  # The turn that self.speech belongs to.
+        self.wake = False  # Somebody pressed the page's button.
         self.notices = deque()  # Reminders to say when nobody is talking.
         self.notice = None  # The one whose sound is arriving.
 
@@ -114,7 +115,7 @@ class Channel:
                     self.speech += raw
             return
         reply = json.loads(raw)
-        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing", "words", "listened", "judge", "more", "going", "wait", "notice"):
+        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing", "words", "listened", "judge", "more", "going", "wait", "notice", "wake"):
             raise ValueError("unexpected Core response")
         if reply["type"] == "ringing":
             self.ringing = reply.get("on") is True
@@ -130,6 +131,9 @@ class Channel:
             return
         if reply["type"] == "more":
             self.more = reply
+            return
+        if reply["type"] == "wake":
+            self.wake = True
             return
         if reply["type"] == "going":
             self.going = reply

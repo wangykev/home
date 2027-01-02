@@ -198,6 +198,8 @@ async function catchUp() {
 /* ---------- timers ---------- */
 
 let skew = 0;          // How far this device's clock is from Core's.
+// The Pi's microphone and speaker are in use, so this page stays quiet.
+const onPi = () => !!app?.virtual && !!status && status.voice.state !== 'offline' && !mic.on;
 let rang = new Set();  // Timers already announced here.
 let sound = null;
 
@@ -249,7 +251,7 @@ function renderTimers() {
     rang.add(t.id);
     const text = `${/timer$/.test(t.name) ? 'Your ' + t.name : 'The timer for ' + t.name} is done.`;
     $('ringing').textContent = text;
-    if ($('speak').checked || mic.on) say(text, true);
+    if (!onPi() && ($('speak').checked || mic.on)) say(text, true);
   }
 }
 const planName = p => p.text || (p.alarm ? 'Alarm' : 'Reminder');
@@ -270,7 +272,7 @@ function announcePlans() {
     rang.add('p' + p.id);
     if (ago(p) > 30000) continue;
     $('ringing').textContent = p.say;
-    if ($('speak').checked || mic.on || !p.do) say(p.say, true, null, p.voice);
+    if (!onPi() && ($('speak').checked || mic.on || !p.do)) say(p.say, true, null, p.voice);
   }
   return (status.plans || []).some(p => p.done && ago(p) < p.ring * 1000);
 }
@@ -280,7 +282,7 @@ setInterval(() => {
   if (!status || app?.lock) return;
   renderTimers();
   const reminds = announcePlans();
-  if (reminds || status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000)) { if (beat++ % 4 === 0) chime(); } else beat = 0;
+  if (reminds || status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000)) { if (beat++ % 4 === 0 && !onPi()) chime(); } else beat = 0;
 }, 1000);
 
 function apply(next) {
@@ -292,6 +294,7 @@ function apply(next) {
   renderMusic();
   renderTV();
   catchUp();
+  renderMic();
   renderStatus();
   if (next.events.length && next.events[next.events.length - 1].id !== lastEvent) { pollBar(); if (app.virtual) { pollBoard(); pollLights(); } }
   renderEvents();

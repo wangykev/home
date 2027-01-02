@@ -33,7 +33,10 @@ func handler(p *panel) http.Handler {
 	if token := os.Getenv("VENUS_VOICE_TOKEN"); token != "" {
 		host, _, err := net.SplitHostPort(listenAddr())
 		if err == nil && net.ParseIP(host).IsLoopback() && tokenPattern.MatchString(token) {
-			speech := voiceFromEnv()
+			speech := p.mouth // The virtual home has picked one.
+			if p.room == nil {
+				speech = voiceFromEnv()
+			}
 			if p.mommy == nil {
 				p.mommy = mommyFromEnv(speech)
 			}

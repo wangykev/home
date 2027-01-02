@@ -219,6 +219,19 @@ def notice(h, text="Call the dentist."):
     h.channel.receive(json.dumps({"type": "tts_end", "session_id": "f" * 32}))
 
 
+def test_button_starts_a_request_only_when_idle(home):
+    press = json.dumps({"type": "wake"})
+    home.channel.receive(press)  # She is still thinking.
+    home.run(.05)
+    assert home.s.state == "THINKING"
+    idle(home)
+    home.run(.5)
+    assert home.s.state == "IDLE"  # The early press doesn't count later.
+    home.channel.receive(press)
+    home.run(.05)
+    assert home.s.state == "LISTENING"
+
+
 def idle(h):
     h.done()
     h.run(.1)

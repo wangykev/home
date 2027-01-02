@@ -3,6 +3,9 @@
 Everything that still needs the real Pi, ReSpeaker, speaker, split-flap board and
 lights. The automated tests pass, but none of this has been tried on the hardware.
 
+**With only the Pi and the ReSpeaker, do [the virtual home on the Pi](#the-virtual-home-on-the-pi)
+now.** The numbered tests need the real lights, board and so on, and can wait.
+
 Do tests 1–6 **before** the pull request is merged and test 7 after. Fill in
 [Results](#results) as you go. If one fails, note it and carry on with the next,
 unless it says to stop.
@@ -36,7 +39,7 @@ Commands use these examples. Put in your own.
 | `/mnt/data`, `TestStore` | The Pi volume's mount path and label |
 | `speech-bench.XXXXXXXX` | The folder from the earlier Whisper tests. Find it on the Pi with `ls -d /mnt/data/venus-dev/speech-bench.*`. If it's gone, [make one](../README.md#m61d--whisper-on-the-pi) |
 
-The Mac needs Go, Swift, `ffmpeg` and the `hey_venus.json` and `hey_venus.tflite`
+The Mac needs Go, Swift, `ffmpeg` and, except for the virtual home, the `hey_venus.json` and `hey_venus.tflite`
 pair in `voice/models/`.
 
 Save each key alone in a file on the Pi, then run `chmod 600 ~/.venus/*`.
@@ -56,6 +59,57 @@ finished and for about 3 seconds after, in case you add something, and as text. 
 something, or others talk in those seconds, it takes a little longer. `VENUS_EARS=whisper` before `./venus-core` keeps the sound on the Pi,
 except in test 6. Google's free tier may use both and have people
 review them. Tell anyone nearby and don't say anything private.
+
+## The virtual home on the Pi
+
+The lights, TV, board and doors are pretend, on a web page. Everything else is real: the Pi does
+the work, and the ReSpeaker hears you and speaks. So the times it measures are the real ones.
+
+You need the Pi, the ReSpeaker, and a speaker in the ReSpeaker's own 3.5 mm or speaker socket.
+Headphones work too, but then tests e and f don't count. Only `gemini.key` is required.
+With `elevenlabs.key`, Jessica speaks, otherwise Eve does. You don't need Home Assistant or a wake word.
+
+1. On the Mac, from `venus-app/`:
+
+   ```sh
+   bash voice/benchmark/run.sh my-pi /mnt/data TestStore speech-bench.XXXXXXXX --gemini
+   ```
+
+2. On the Pi, run the `cd` line it printed, then:
+
+   ```sh
+   .venv/bin/python -B voice/playback.py --test
+   bash voice/virtual-pi.sh
+   ```
+
+   The first should play a clean tone. The second downloads about 500 MB the first time.
+3. On the Mac, run the `ssh` line it prints, with `my-pi` in place of the name at the end, and open <http://127.0.0.1:18101/>.
+
+**Before each request, press Enter on the Pi or "Hey Venus" on the page**, wait for the ring to light
+up, and talk. Press Ctrl+C when you are done. It then shows how long each step took.
+
+| | Say or do | Expect |
+| --- | --- | --- |
+| a | Turn on the lights. Then "what's the capital of France?" | The lights on the page turn on. She answers through the ReSpeaker |
+| b | Turn on the… *(a second)* …lights. Then five more with a pause in the middle | She waits for the rest. **Count the cut-offs** |
+| c | Turn off the lights. *(a second)* And turn on the TV | She does both |
+| d | Explain in detail why the sky is blue. *(2 seconds)* And why is it red at sunset? | She stops and answers both. She may miss it |
+| e | Five long answers with the volume up, while you stay quiet | She never answers herself. **Count the times she does** |
+| f | Five requests, each time talking to somebody else right after | She ignores it. **Count the ones she answers** |
+| g | Ten normal requests from where you'd usually stand, then ten with a TV or music on | The right words. **Count the wrong ones, and any that say `couldn't listen, so Whisper does`** |
+| h | Look up the tallest building in Austin. Then "tell me the news" | "Let me look that up" comes first |
+| i | Remind me in one minute to call the dentist | It chimes, and she says it by herself |
+| j | When the door opens, turn off the lights. Then press **Open the door** on the page | The lights turn off |
+| k | At least 20 requests in total, half of them questions, then Ctrl+C | The table of times. **Send it to Kevin** |
+
+Also do [Talking over music](#talking-over-music), which needs only the ReSpeaker.
+
+### Adding the wake word
+
+Put `hey_venus.json` and `hey_venus.tflite` in `voice/models/` on the Mac and the SHA-256 of the
+`.tflite` in `voice/voice.example.yaml` under `wake`. Then do step 1 again. `virtual-pi.sh` finds
+them and listens for "Hey Venus" all the time. The page's button keeps working. If you
+already have an older pair there and want the button alone, run `bash voice/virtual-pi.sh --button`.
 
 ## 1. Eve's speed
 
@@ -453,6 +507,17 @@ personal you said. Send full terminal output to Kevin privately.
 
 | Test | Result | Notes |
 | --- | --- | --- |
+| Virtual a Lights and an answer | | |
+| Virtual b Pauses: cut off out of 6 | | |
+| Virtual c Adds a command | | |
+| Virtual d Adds to a long answer | | |
+| Virtual e Her own voice: reacted out of 5 | | |
+| Virtual f Talking to others: answered out of 5 | | |
+| Virtual g Wrong words out of 10, quiet and noisy | | |
+| Virtual h Search and news | | |
+| Virtual i Reminder | | |
+| Virtual j Door | | |
+| Virtual k Average and slowest, commands and questions | | |
 | 1. December 31, normal | 1.09x and 1.08x, gap 0.07 s | Pi 5, 4 GB. First sound 0.34 and 0.30 s |
 | 1. December 31, smaller | 2.18x and 2.21x, gap 1.13 and 0.87 s | First sound 0.29 and 0.26 s. Sounds the same as normal |
 | 1. Smaller, every core | 2.14x idle, 1.71x busy, gaps 0.92 and 0.02 s | First sound 0.16–0.51 s |

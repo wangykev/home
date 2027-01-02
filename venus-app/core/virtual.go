@@ -505,6 +505,7 @@ func (p *panel) mountRoom(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("POST /api/hear", p.guard(p.hear))
+	mux.HandleFunc("POST /api/wake", p.guard(p.wake))
 	mux.HandleFunc("POST /api/turn", p.guard(p.turnEnd))
 	mux.HandleFunc("GET /api/listen", p.guard(p.listenTo))
 	mux.HandleFunc("POST /api/more", p.guard(p.more))

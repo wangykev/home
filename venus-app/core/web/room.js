@@ -499,16 +499,22 @@ function settle(full) {
   ask(text, true);
 }
 
+async function wakePi() {
+  mic.note = '';
+  try { await call('POST', '/api/wake', {}); } catch (err) { mic.note = err.message; }
+  renderMic();
+}
+
 function renderMic() {
   if (!app?.virtual) return;
   const b = $('mic');
-  b.textContent = mic.opening ? 'Opening the microphone…' : mic.on ? 'Stop listening' : 'Start talking';
-  b.disabled = mic.opening || !app.ears && !app.hears;
+  b.textContent = mic.opening ? 'Opening the microphone…' : mic.on ? 'Stop listening' : onPi() ? 'Hey Venus' : 'Start talking';
+  b.disabled = mic.opening || !onPi() && !app.ears && !app.hears;
   b.classList.toggle('primary', !mic.on);
   b.setAttribute('aria-pressed', mic.on);
   $('skip').hidden = !speaking();
   loudness();
-  $('mic-note').textContent = mic.note || (!app.ears && !app.hears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
+  $('mic-note').textContent = mic.note || (onPi() ? 'The Pi listens and answers. Press the button, or say “Hey Venus” if it has the wake word. ' : '') + (!app.ears && !app.hears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
     : (app.hears && !app.hears_local ? `From when you start talking until Venus has answered, recordings go to ${app.hears}. Questions go to Google’s Gemini as text` : app.ears_local ? `Recordings${app.mouth_local ? ' and the voice' : ''} stay on this computer. Questions go to Google’s Gemini as text` : 'While it listens, recordings go to Google’s Gemini')
       + (app.mouth && !app.mouth_local ? ', and answers to ElevenLabs.' : '.') + (app.mommy ? ' In mommy mode, answers go to Fish Audio.' : ''));
   $('mic-note').classList.toggle('error', !!mic.note);
@@ -806,7 +812,7 @@ function startRoom() {
     if ($('entry-name').value.trim() && await changeEntry({ do: 'arrive', name: $('entry-name').value })) $('entry-name').value = '';
   });
   setInterval(renderEntry, 1000); // It locks itself, and party mode ends.
-  $('mic').addEventListener('click', () => { if (mic.on) { stopSpeaking(); closeMic(); } else openMic(); });
+  $('mic').addEventListener('click', () => { if (onPi()) wakePi(); else if (mic.on) { stopSpeaking(); closeMic(); } else openMic(); });
   $('skip').addEventListener('click', stopSpeaking);
   addEventListener('keydown', e => { if (e.key === 'Escape' && speaking()) stopSpeaking(); });
   $('door-in').addEventListener('change', async e => {

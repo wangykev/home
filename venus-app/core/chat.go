@@ -95,9 +95,10 @@ type listener struct {
 	listen func(context.Context) *listening                          // Hears a request as it is spoken. nil leaves it to Whisper.
 	mend   func(ctx context.Context, text string, crowd bool) string // Puts corrections right. May be nil.
 
-	carry   carrier       // Judges what they add to a request. nil ignores it.
-	notices <-chan notice // What to say when nobody asked. May be nil.
-	speaks  func(bool)    // Hears whether notices can be said. May be nil.
+	carry   carrier         // Judges what they add to a request. nil ignores it.
+	notices <-chan notice   // What to say when nobody asked. May be nil.
+	speaks  func(bool)      // Hears whether notices can be said. May be nil.
+	wakes   <-chan struct{} // Somebody pressed the page's button. May be nil.
 }
 
 // chatHandler is the foreground trial, with its own short history and no tools.
@@ -184,6 +185,10 @@ func serveText(conn *websocket.Conn, first []byte, voice speechSynthesizer, l li
 	} else if l.speaks != nil {
 		l.speaks(true)
 		defer l.speaks(false)
+	}
+	wakes := l.wakes
+	if !adds {
+		wakes = nil
 	}
 	l.watch(voiceIdle, false)
 	defer l.watch(voiceOffline, false)
@@ -295,6 +300,11 @@ func serveText(conn *websocket.Conn, first []byte, voice speechSynthesizer, l li
 				return
 			case <-check.C:
 				if tellRinging() != nil {
+					return
+				}
+				continue
+			case <-wakes:
+				if c.tell(map[string]any{"type": "wake"}) != nil {
 					return
 				}
 				continue

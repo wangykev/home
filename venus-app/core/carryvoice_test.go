@@ -227,3 +227,38 @@ func TestHomeDoor(t *testing.T) {
 		t.Error("still open")
 	}
 }
+
+func TestButtonWakesVoice(t *testing.T) {
+	p := newPanel(panelConfig{})
+	press := func(origin string) int {
+		r := httptest.NewRequest("POST", "http://venus.test/api/wake", strings.NewReader("{}"))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		p.wake(w, r, nil)
+		return w.Code
+	}
+	if got := press("http://venus.test"); got != http.StatusConflict {
+		t.Error("nothing listens, but it said", got)
+	}
+	c := dialVoice(t, p, heardSpeech{make(chan string, 4)}, "text", "tts", "listen")
+	for i := 0; i < 200; i++ {
+		if v, _ := p.hub.snapshot(); v.State == voiceIdle {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := press("http://elsewhere.test"); got != http.StatusForbidden {
+		t.Error("another site can open the microphone:", got)
+	}
+	if got := press("http://venus.test"); got != http.StatusOK {
+		t.Error(got)
+	}
+	if m, _ := nextVoice(t, c); m["type"] != "wake" {
+		t.Error(m)
+	}
+	p.hub.setVoice(voiceSpeaking, false)
+	if got := press("http://venus.test"); got != http.StatusConflict {
+		t.Error("woke while she talks:", got)
+	}
+}

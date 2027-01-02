@@ -139,6 +139,7 @@ type panel struct {
 	mommyEnds  atomic.Int64                // When that stops, in Unix ms, or 0 for never.
 	notices    chan notice                 // What the Pi's speaker should say by itself.
 	canSpeakUp atomic.Bool                 // It is there.
+	wakes      chan struct{}               // Presses of the page's button, in place of the wake word.
 	aloud      atomic.Bool                 // The answer on its way to the Pi's speaker is in that voice.
 	lastMedia  string                      // "Music" or "TV", whichever was used last. Held with chat.turn.
 	before     *checkpoint                 // From before the last spoken request. Held with chat.turn.
@@ -150,7 +151,7 @@ type panel struct {
 }
 
 func newPanel(c panelConfig) *panel {
-	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, plans: &plans{}, bar: newBar(c.dataDir), notices: make(chan notice, 8), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
+	p := &panel{panelConfig: c, hub: newHub(), chat: newConversation(), timers: &timers{}, plans: &plans{}, bar: newBar(c.dataDir), notices: make(chan notice, 8), wakes: make(chan struct{}, 1), tick: 2 * time.Second, sessions: map[string]*session{}, failures: map[string]attempts{}}
 	if c.lobby == nil && c.room != nil {
 		p.lobby = c.room
 	}

@@ -175,8 +175,8 @@ func TestFrontDoor(t *testing.T) {
 		t.Error("both")
 	}
 	is("turn off party mode", "stopped")
-	is("let everyone in for 3 hours at 8 PM", "8 PM")
-	is("at 9 PM let everyone in until 11 PM", "9 PM")
+	is("let everyone in for 3 hours at 8 PM", "let everyone in for 3 hours") // Within the hour, it says "in 49 minutes" instead of the time.
+	is("at 9 PM let everyone in until 11 PM", "let everyone in until 11 PM")
 	is("let Alex in for 2 hours tomorrow at 6 PM", "6 PM")
 	if list := p.plans.snapshot(); len(list) != 3 || !slices.ContainsFunc(list, func(x plan) bool { return x.Text == "let everyone in for 3 hours" }) || v.entry().Party != nil {
 		t.Errorf("plans = %+v", list)

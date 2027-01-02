@@ -246,6 +246,9 @@ class HandsFree:
         if self.chat:
             if self.chat.failed:
                 raise RuntimeError("Conversation link lost. Restart the foreground trial.")
+            if self.chat.wake:
+                self.chat.wake = False
+                session.press()
             if self.live and self.live.adding:
                 self.listen_on(session, frame)
             if self.addition and session.state in ("IDLE", "FOLLOW_UP"):

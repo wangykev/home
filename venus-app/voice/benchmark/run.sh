@@ -36,9 +36,12 @@ if [[ $trial != tune ]]; then
     files+=(voice/meter.py voice/voice_config.py voice/voice.example.yaml voice/pyproject.toml voice/uv.lock)
     if [[ $trial == handsfree || $trial == gemini ]]; then
         files+=(voice/session.py voice/pause.py voice/playback.py voice/wake.py voice/ring.py voice/core_link.py
-                voice/models/hey_venus.json voice/models/hey_venus.tflite
                 voice/benchmark/handsfree.py voice/check_handsfree.py
                 voice/benchmark/latency.py voice/cancel.py voice/get-turn.sh voice/live.py voice/turn/serve.py voice/turn/hear.py voice/turn/detect.py voice/turn/get_models.py)
+        # The virtual home has a button for until there is a wake word.
+        if [[ $trial == handsfree || -e voice/models/hey_venus.tflite || -e voice/models/hey_venus.json ]]; then
+            files+=(voice/models/hey_venus.json voice/models/hey_venus.tflite)
+        fi
     elif [[ $trial == turn ]]; then
         files+=(voice/turn/compare.py voice/turn/detect.py voice/turn/speech.py voice/turn/get_models.py
                 voice/turn/requirements.txt voice/turn/test_turn.py)
@@ -50,7 +53,7 @@ if [[ $trial == gemini ]]; then
     tmp=$(mktemp -d)
     trap 'unlink "$tmp/venus-core" 2>/dev/null || true; rmdir "$tmp"' EXIT
     (cd core && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -o "$tmp/venus-core" .)
-    files+=(voice/chat.sh voice/get-voice.sh voice/get-spotify.sh)
+    files+=(voice/chat.sh voice/get-voice.sh voice/get-spotify.sh voice/virtual-pi.sh)
 fi
 sha=$(sed -n 's/^sha=//p' voice/get-whisper.sh)
 [[ $sha =~ ^[0-9a-f]{64}$ ]] || exit 1
@@ -113,6 +116,7 @@ fi
             if test "$TRIAL" = gemini; then
                 echo "For typed replies: bash voice/chat.sh --text"
                 echo "For live speech: bash voice/chat.sh --seconds 60"
+                echo "For the virtual home: bash voice/virtual-pi.sh"
                 exec ./venus-core --check-chat
             fi
             if test "$TRIAL" = handsfree; then

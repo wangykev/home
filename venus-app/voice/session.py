@@ -3,9 +3,11 @@
 import argparse
 from contextlib import closing, nullcontext
 from math import inf
+import os
 from pathlib import Path
 import signal
 import sys
+from threading import Thread
 from uuid import uuid4
 
 import yaml
@@ -17,7 +19,7 @@ import pause
 from playback import DEFAULT_SPEAKER
 from ring import session_ring
 from voice_config import default_config, settings, validate_conversation, validate_speech
-from wake import Detector, load_model
+from wake import Button, Detector, load_model
 
 
 class Conversation:
@@ -36,6 +38,7 @@ class Conversation:
         self.score = None  # How finished this pause sounds, from 0 to 1.
         self.worded = False  # The words have had their say.
         self.verdict = None
+        self.pressed = False
         self.guessed = False
         self.paused = 0  # Quiet before the last request ended, in ms.
         self.link = link
@@ -195,6 +198,10 @@ class Conversation:
             return False
         return True
 
+    def press(self):
+        """Do what the wake word does, from a button. Nothing happens during a request."""
+        self.pressed = self.state == "IDLE"
+
     def feed(self, frame: bytes, *, draining=False):
         """Consume the newest frame from self.buffer, including it exactly once."""
         self.frames += 1
@@ -206,7 +213,8 @@ class Conversation:
             return
         if self.link and not self._check_link():
             return
-        woke = self.detector.feed(frame, armed=self.state == "IDLE")
+        woke = self.detector.feed(frame, armed=self.state == "IDLE") or self.pressed
+        self.pressed = False
         if self.state == "IDLE":
             if woke:
                 self.detector.reset()  # Discard keyword history before rearming.
@@ -277,6 +285,15 @@ class Conversation:
             self._enter("THINKING", "speech ended")
 
 
+def enter_key(session):
+    """Each Enter starts a request."""
+    def wait():
+        while os.read(0, 1024):  # sys.stdin could crash Python when it ends meanwhile.
+            session.press()
+
+    Thread(target=wait, name="venus-enter", daemon=True).start()
+
+
 def run(config, detector, seconds, show=None, link=None, whisper=None, judge=None):
     def notify(state, reason):
         if show is not None:
@@ -297,7 +314,10 @@ def run(config, detector, seconds, show=None, link=None, whisper=None, judge=Non
             "spoken replies" if whisper.play else "terminal replies")
     length = "until stopped" if seconds == inf else f"for {seconds}s"
     print(f"Starting mic {length} | {mode} | {output} | Ctrl+C to stop")
-    notify("IDLE", "say Hey Venus")
+    by_hand = isinstance(detector, Button)
+    notify("IDLE", "press Enter, or Hey Venus on the page" if by_hand else "say Hey Venus")
+    if by_hand:
+        enter_key(session)
     try:
         with closing(capture(session.buffer, config["audio"]["device"], seconds,
                              on_gap=session.gap)) as frames:
@@ -333,6 +353,8 @@ def main():
                         help="listen until stopped, through Core restarts. Needs --venus")
     action.add_argument("--check-config", action="store_true", help="validate without the mic")
     parser.add_argument("--ring", action="store_true", help="drive the ReSpeaker LEDs during capture")
+    parser.add_argument("--button", action="store_true",
+                        help="Enter or the page starts a request instead of the wake word. Needs --venus")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--whisper", action="store_true", help="transcribe after wake on the Pi")
     output.add_argument("--gemini", action="store_true", help="local Whisper and replies via foreground Core")
@@ -351,6 +373,8 @@ def main():
         parser.error("--ring, --core, --gemini, --venus and --whisper require the mic")
     if args.always and not args.venus:
         parser.error("--always requires --venus")
+    if args.button and not args.venus:
+        parser.error("--button requires --venus")
     if args.seconds is not None and not 1 <= args.seconds <= 60:
         parser.error("--seconds must be 1–60")
     if args.always:
@@ -372,9 +396,9 @@ def main():
         if args.min_dbfs is not None:
             speech["min_speech_dbfs"] = args.min_dbfs
         validate_speech(speech)
-        with closing(load_model(args.config.parent / wake["model"], wake["sha256"])) as model:
-            detector = Detector(model, wake["threshold"], wake["cooldown_ms"])
-            print(f"Hey Venus {detector.threshold} | {config['audio']['channel']} | SHA-256 OK "
+        with nullcontext() if args.button else closing(load_model(args.config.parent / wake["model"], wake["sha256"])) as model:
+            detector = Button() if args.button else Detector(model, wake["threshold"], wake["cooldown_ms"])
+            print(f"{'No wake word' if args.button else f'Hey Venus {detector.threshold}'} | {config['audio']['channel']} "
                   f"| wait {timing['no_speech_timeout_ms']} ms "
                   f"| pause {speech['silence_timeout_ms']} ms | cap {timing['max_speech_seconds']}s | follow-up {timing['follow_up_seconds']}s")
             if args.check_config:

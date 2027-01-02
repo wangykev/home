@@ -56,6 +56,10 @@ Every sentence is a request until you press **Stop listening**, without
 “Hey Venus”. You can stop to think in the middle of one.
 Venus doesn't listen while it talks. Press Esc to skip an answer.
 
+To run it on the Pi, with the ReSpeaker instead of the browser's microphone and speaker, follow
+[the virtual home on the Pi](docs/hardware-tests.md#the-virtual-home-on-the-pi). There each request
+starts with a button or “Hey Venus”. This hasn't been tried on a Pi yet.
+
 - [Which words use the board](#split-flap-board) is the same as at home.
 - Lights that can change color take white, red, orange, yellow, green, blue,
   purple, pink and turquoise by voice, the ones Home Assistant's sentences know.
