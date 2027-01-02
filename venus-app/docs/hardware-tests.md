@@ -69,6 +69,21 @@ You need the Pi, the ReSpeaker, and a speaker in the ReSpeaker's own 3.5 mm or s
 Headphones work too, but then tests e and f don't count. Only `gemini.key` is required.
 With `elevenlabs.key`, Jessica speaks, otherwise Eve does. You don't need Home Assistant or a wake word.
 
+Check the ReSpeaker once, on the Pi. It needs no driver, and its own firmware is right if this records
+without an error. If it complains about the rate or channels, don't flash anything yet. Send Kevin the error.
+
+```sh
+arecord -D hw:CARD=Array,DEV=0 -f S16_LE -r 16000 -c 2 -d 3 test.wav
+```
+
+Then let programs use its lights without `sudo`, and unplug it and plug it back in. This is Seeed's own
+rule. It lets any user on the Pi control the ReSpeaker.
+
+```sh
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="2886", MODE="0666", GROUP="plugdev"' | sudo tee /etc/udev/rules.d/99-respeaker.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
 1. On the Mac, from `venus-app/`:
 
    ```sh
