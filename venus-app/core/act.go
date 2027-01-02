@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,24 @@ type homeError struct{ error }
 
 func (e homeError) Unwrap() error { return e.error }
 
+var (
+	lookLines = []string{"Let me look that up.", "One second, let me check.", "Let me look that up for you.", "Let me find out for you."}
+	lookTurn  atomic.Uint32
+	skyWords  = []string{" weather ", " forecast ", " rain ", " raining ", " snow ", " snowing ", " temperature outside "}
+)
+
+// looking says that the answer takes a few seconds, so the quiet isn't puzzling.
+func (x *exchange) looking(question string) {
+	if x.wait == nil {
+		return
+	}
+	line := lookLines[int(lookTurn.Add(1)-1)%len(lookLines)]
+	if mentions(question, skyWords) {
+		line = "Let me check the weather."
+	}
+	x.wait(line)
+}
+
 // think asks Gemini, and looks things up when the answer needs it. own is
 // whether the text is a question, rather than words to put on the board.
 func (p *panel) think(ctx context.Context, x *exchange, text, style string, own bool) (string, error) {
@@ -53,6 +72,9 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 		} else if !canSearch || ctx.Err() != nil {
 			return "", err
 		}
+	}
+	if asked {
+		x.looking(text)
 	}
 	must, more := canSearch && (asked || own && changes(text)), false
 	if canSearch && own && !must && mentions(text, moreWords) {
@@ -157,6 +179,7 @@ func (p *panel) think(ctx context.Context, x *exchange, text, style string, own 
 		if answer != "" && x.early != nil {
 			x.early(answer) // The search takes a few seconds. This is ready now.
 		}
+		x.looking(need.question)
 		var found finding
 		if found, failed = p.lookups.search(ctx, need.question, text, x.recall.known(), prices); failed == nil {
 			answer = strings.TrimSpace(answer + " " + found.text)
@@ -203,6 +226,9 @@ func invented(reply, known string) bool {
 }
 
 func (p *panel) giveNews(ctx context.Context, x *exchange, topic, words string) (string, error) {
+	if x.wait != nil {
+		x.wait("Let me check the news.")
+	}
 	f, err := p.lookups.rundown(ctx, topic, words)
 	if err != nil {
 		p.hub.log("bad", "A news rundown failed: %v", err)
@@ -247,8 +273,15 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		}
 		return p.settle(ctx, x, text, answer)
 	}
+	off := doorsOff
+	if p.gate() != nil {
+		off = entryHint
+	}
 	act := func(sentence string) (string, error) {
 		said, err := p.home.run(ctx, sentence)
+		if errors.Is(err, doorsOff) {
+			err = off
+		}
 		if err == nil {
 			x.Note = "Home Assistant"
 			p.hub.log("good", "Home Assistant answered a request")
@@ -269,12 +302,15 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		}
 	}
 	if !isQuestion(w) && aboutDoors(w) && doorCommand(w) {
-		return "", homeError{doorsOff}
+		return "", homeError{off}
 	}
 	list, _ := p.home.lights(ctx) // Without them Gemini can still answer.
 	style := styleWith(list)
 	if p.room != nil {
 		style += roomStyle
+	}
+	if p.gate() != nil {
+		style = strings.Replace(style, cantDoors, sayDoors, 1)
 	}
 	style += p.musicStyle() + p.tvStyle()
 	answer, err := think(style)
@@ -282,7 +318,7 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 		// Without Gemini, Home Assistant's own reason is the useful one.
 		switch {
 		case aboutDoors(w) && !isQuestion(w):
-			return "", homeError{doorsOff}
+			return "", homeError{off}
 		case first != nil && !errors.Is(first, homeNoMatch) && !isQuestion(w):
 			return "", homeError{first}
 		case errors.Is(err, noGemini):
@@ -294,6 +330,10 @@ func (p *panel) answerOrAct(ctx context.Context, x *exchange, text string) (stri
 	if x.live {
 		return answer, nil
 	}
+	if p.gate() != nil && (strings.HasPrefix(strings.TrimSpace(answer), doorMark) || !isQuestion(w) && refusesDoor.MatchString(answer)) {
+		return entryHint.Error(), nil
+	}
+	answer = strings.TrimSpace(strings.ReplaceAll(answer, doorMark, "")) // Never read out.
 	if !strings.Contains(answer, "DO:") {
 		return p.settle(ctx, x, text, answer)
 	}
@@ -437,6 +477,30 @@ func count(n int, unit string) string {
 // carryOut decides where a reply goes and puts it there. The caller owns
 // p.chat.turn. x arrives with the question filled in.
 func (p *panel) carryOut(ctx context.Context, x *exchange) error {
+	if x.greet {
+		return p.greet(ctx, x)
+	}
+	if !x.planned {
+		if said, ok, err := p.wait(ctx, x, x.Question); ok {
+			x.Answer, x.To = said, "speak"
+			return err
+		}
+	}
+	if said, ok, err := p.enter(ctx, x); ok {
+		if x.Answer = said; x.To == "" {
+			x.To = "speak"
+		}
+		return err
+	}
+	if what, long, ok := forAWhile(x.Question); ok {
+		return p.carryOutForAWhile(ctx, x, what, long)
+	}
+	if on, keep, ok := everythingAsked(x.Question); ok && (p.home != nil || p.tv != nil || p.player != nil) {
+		return p.switchEverything(ctx, x, on, keep)
+	}
+	if list, whole := p.requests(ctx, x); list != nil {
+		return p.carryOutBoth(ctx, x, whole, list...)
+	}
 	if !x.planned {
 		if (p.plans.ringing() || p.timers.ringing()) && silenceWords[commandWords(x.Question).keys()] {
 			p.plans.silence()
@@ -463,6 +527,10 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 	}
 	if asksHearing(x.Question) {
 		x.Answer, x.To = p.aboutHearing(), "speak"
+		return nil
+	}
+	if said := tellTime(x.Question, time.Now()); said != "" {
+		x.Answer, x.To = said, "speak"
 		return nil
 	}
 	if said, ok, err := p.music(ctx, x); ok {
@@ -705,7 +773,7 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 			return nil
 		}
 		style := boardStyle
-		if r.put {
+		if _, _, named := commandWords(x.Question).cutBoard(); r.put || named {
 			style = putStyle + boardStyle
 		}
 		answer, err := ask(r.text, style)

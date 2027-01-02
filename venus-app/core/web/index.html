@@ -10,6 +10,7 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
   <script src="/room.js" defer></script>
+  <script src="/turns.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -51,8 +52,9 @@
         <p id="state-note" class="note"></p>
       </div>
       <div id="mic-dock" class="mic" hidden>
-        <button id="mic" class="primary" type="button">Start talking</button>
+        <button id="mic" class="primary" type="button">Hey Venus</button>
         <button id="skip" type="button" hidden>Skip answer</button>
+        <button id="mic-off" class="quiet" type="button" hidden>Turn microphone off</button>
         <p id="mic-note" class="note" role="status"></p>
       </div>
       <button id="details" class="quiet" type="button" aria-expanded="false" aria-controls="facts">Details</button>
@@ -81,8 +83,28 @@
               <span class="name">Door sensor</span>
               <span id="door-state" class="level" role="status"></span>
               <button id="door-move" type="button">Open the door</button>
+              <label id="door-in-wrap" hidden>Let in downstairs <select id="door-in"><option value="">Nobody</option></select></label>
             </div>
           </div>
+        </div>
+        <div id="entry" class="entry" role="group" aria-label="Front door" hidden>
+          <div>
+            <p class="name">Front door</p>
+            <p id="entry-state" class="note" role="status"></p>
+          </div>
+          <div class="keys">
+            <button id="entry-unlock" type="button">Unlock</button>
+            <button id="entry-party" type="button">Let everyone in for 4 hours</button>
+          </div>
+          <div class="wide" id="entry-guests-box">
+            <p class="note">Guest list</p>
+            <ul id="entry-guests"></ul>
+          </div>
+          <form id="entry-form" class="wide">
+            <label for="entry-name">Pretend a visitor arrives</label>
+            <input id="entry-name" maxlength="40" placeholder="Their name" autocomplete="off">
+            <button type="submit">Check in</button>
+          </form>
         </div>
         <div id="music" class="music" role="group" aria-label="Music" hidden>
           <div class="song">
@@ -118,6 +140,7 @@
               <button type="button" data-app="Netflix">Netflix</button>
               <button type="button" data-app="Disney Plus">Disney+</button>
               <button type="button" data-app="Spotify">Spotify</button>
+              <button id="tv-lyrics" type="button">Lyrics</button>
             </div>
             <label class="loud">Volume <input id="tv-volume" type="range" min="0" max="100"></label>
             <form id="tv-form">
@@ -131,7 +154,7 @@
           <p id="said-q" class="note"></p>
           <p id="said-a"></p>
         </div>
-        <p class="note tips">Try “turn on lights 1 and 3”, “make the lights blue”, “set light 2 to 40%”, “is the door open?”, “play some jazz”, “that’s the wrong song”, “play cat videos on YouTube”, “turn off the TV”, “remind me in 20 minutes to call mom”, “show the weather at 10”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
+        <p class="note tips">Try “turn on lights 1 and 3”, “make the lights blue”, “set light 2 to 40%”, “is the door open?”, “unlock the front door”, “let Alex in tonight”, “let everyone in for 4 hours”, “play some jazz”, “that’s the wrong song”, “play cat videos on YouTube”, “show the lyrics on the TV”, “turn off the TV”, “remind me in 20 minutes to call mom”, “show the weather at 10”, “show me how long to boil pasta” or “put dinner at 7 on the board”.</p>
       </section>
 
       <section id="talk" class="panel talk" role="tabpanel" aria-labelledby="tab-talk" tabindex="-1">

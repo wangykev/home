@@ -37,6 +37,7 @@ type timers struct {
 	list     []*timer
 	next     int
 	done     func(name string) // Called when one ends, without the lock.
+	ended    func(id int)      // The same, for what waits for it. May be nil.
 	changed  func()            // Called after any change, without the lock.
 	counting map[int]bool      // On the board.
 	rows     []string          // What the board shows for them.
@@ -123,10 +124,13 @@ func (t *timers) finish(x *timer) {
 	}
 	x.Done = true
 	x.stop = time.AfterFunc(ringFor, func() { t.remove(x.ID) })
-	done := t.done
+	done, ended := t.done, t.ended
 	t.mu.Unlock()
 	t.tell()
 	done(x.Name)
+	if ended != nil {
+		ended(x.ID)
+	}
 }
 
 func (t *timers) remove(id int) bool {
@@ -304,17 +308,39 @@ func timerAsked(text string) (name string, long time.Duration, ok bool) {
 	return strings.Trim(strings.Join(kept, " "), " ,.;:!"), long, true
 }
 
+// length is exact, so that "5 minutes and 30 seconds" isn't called 6 minutes.
+func length(d time.Duration) string {
+	s := int(d.Seconds() + .5)
+	var out []string
+	for _, u := range []struct {
+		size int
+		name string
+	}{{3600, "hour"}, {60, "minute"}, {1, "second"}} {
+		if n := s / u.size; n > 0 {
+			out = append(out, count(n, u.name))
+		}
+		s %= u.size
+	}
+	if len(out) == 0 {
+		return "1 second"
+	}
+	if len(out) == 3 {
+		return out[0] + ", " + out[1] + " and " + out[2]
+	}
+	return strings.Join(out, " and ")
+}
+
 func lengthName(d time.Duration) string {
-	return strings.Replace(strings.Replace(left(time.Now().Add(d)), "minutes", "minute", 1), "hours", "hour", 1) + " timer"
+	return strings.NewReplacer("hours", "hour", "minutes", "minute", "seconds", "second").Replace(length(d)) + " timer"
 }
 
 func (p *panel) startTimer(name string, long time.Duration) (*timer, string, error) {
 	name = short(strings.TrimSpace(name), 40)
-	said := "Timer set for " + left(time.Now().Add(long)) + "."
+	said := "Timer set for " + length(long) + "."
 	if name == "" {
 		name = lengthName(long)
 	} else {
-		said = "Timer set for " + left(time.Now().Add(long)) + ": " + name + "."
+		said = "Timer set for " + length(long) + ": " + name + "."
 	}
 	x, err := p.timers.set(name, long)
 	if err != nil {

@@ -13,6 +13,61 @@ from main import SAMPLE_RATE
 
 # The ReSpeaker can cancel echo only from sound that it plays itself.
 DEFAULT_SPEAKER = "plughw:CARD=Array,DEV=0"
+# In microseconds. By itself, aplay waits for half a second of sound. Eve needs some in
+# reserve, because she can fall up to 0.06 seconds behind at the start.
+RESERVE_MS = 120
+PROMPT = ["--buffer-time=500000", "--period-time=20000", f"--start-delay={RESERVE_MS}000"]
+LOUD = 600  # A word, not breath.
+
+
+class Heard:
+    """Work out when the speaker makes each sound, because aplay doesn't say.
+
+    Follows aplay's rule: it starts once the reserve is full, and after running dry
+    it waits for a full reserve again. Leaves out the speaker's own few milliseconds.
+    """
+
+    def __init__(self):
+        self.started = self.word = None  # Seconds, on the caller's clock.
+        self.gaps = []
+        self.playing = False
+        self.until = 0  # When it runs dry.
+        self.waiting = 0  # Seconds of sound held back.
+        self.early = None  # Where the first word is in the held sound.
+
+    def feed(self, pcm, now):
+        if self.playing and now > self.until:
+            self.playing = False
+        before = self.until if self.playing else self.waiting
+        if self.word is None and self.early is None:
+            loud = next((i for i, s in enumerate(memoryview(pcm).cast("h")) if abs(s) > LOUD), None)
+            if loud is not None:
+                self.early = before + loud / SAMPLE_RATE
+                if self.playing:
+                    self.word = self.early
+        length = len(pcm) / 2 / SAMPLE_RATE
+        if self.playing:
+            self.until += length
+            return
+        self.waiting += length
+        if self.waiting >= RESERVE_MS / 1000:
+            self.start(now)
+
+    def start(self, now):
+        if self.started is None:
+            self.started = now
+        else:
+            self.gaps.append(now - self.until)
+        if self.word is None and self.early is not None:
+            self.word = now + self.early
+        self.until = now + self.waiting
+        self.waiting = 0
+        self.playing = True
+
+    def finish(self, now):
+        """No more sound is coming, so aplay plays whatever it holds."""
+        if self.waiting:
+            self.start(now)
 
 
 class Playback:
@@ -23,7 +78,7 @@ class Playback:
         self.failed = False
         # Raises FileNotFoundError without alsa-utils.
         self.child = subprocess.Popen(
-            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "1"],
+            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "1", *PROMPT],
             stdin=subprocess.PIPE)
         self.thread = Thread(target=self._write, name="venus-speaker", daemon=True)
         self.thread.start()

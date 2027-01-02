@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +114,21 @@ func TestManualSpeech(t *testing.T) {
 				t.Fatal("recognizer still running")
 			}
 		})
+	}
+}
+
+func TestBehindShim(t *testing.T) {
+	dir := t.TempDir()
+	shim, real := filepath.Join(dir, "whisper-cli.exe"), filepath.Join(dir, "real.exe")
+	if got := behindShim(shim); got != shim {
+		t.Errorf("no shim = %q", got)
+	}
+	os.WriteFile(filepath.Join(dir, "whisper-cli.shim"), []byte("path = \""+real+"\"\r\n"), 0o600)
+	if got := behindShim(shim); got != shim {
+		t.Errorf("missing program = %q", got)
+	}
+	os.WriteFile(real, nil, 0o700)
+	if got := behindShim(shim); got != real {
+		t.Errorf("behind the shim = %q", got)
 	}
 }

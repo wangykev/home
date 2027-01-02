@@ -133,8 +133,14 @@ func TestVirtualRoom(t *testing.T) {
 	if !strings.HasPrefix(x["answer"].(string), "The apartment door is open") {
 		t.Errorf("answer = %v", x["answer"])
 	}
-	// A contact sensor can't open anything.
-	b.want(502, "POST", "/api/ask", `{"text":"open the door"}`)
+	// That is the front door downstairs, not this one.
+	b.want(200, "POST", "/api/ask", `{"text":"open the door"}`)
+	status = b.want(200, "GET", "/api/state", "")["status"].(map[string]any)
+	if status["entry"].(map[string]any)["open"] == nil {
+		t.Errorf("front door = %v", status["entry"])
+	}
+	b.want(200, "POST", "/api/entry", `{"do":"arrive","name":"Sam"}`)
+	b.want(400, "POST", "/api/entry", `{"do":"arrive","name":"  "}`)
 }
 
 func TestVirtualSpeechFailure(t *testing.T) {

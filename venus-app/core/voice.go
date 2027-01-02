@@ -169,6 +169,10 @@ func voiceHandler(token string, recognize transcriber, watch ...func(state strin
 // coreVoice serves the real Voice. Its hello says whether it sends finished
 // transcripts, which the panel answers like typed questions, or only PCM.
 func coreVoice(token string, p *panel, recognize transcriber, speech speechSynthesizer) http.HandlerFunc {
+	times := latencyFromEnv()
+	if speech != nil && p.mommy != nil {
+		speech = &turnVoice{p, speech}
+	}
 	return voiceSocket(token, func(c *websocket.Conn) {
 		c.SetReadDeadline(time.Now().Add(3 * time.Second))
 		kind, first, err := c.ReadMessage()
@@ -177,11 +181,36 @@ func coreVoice(token string, p *panel, recognize transcriber, speech speechSynth
 		}
 		var hello struct{ Capabilities []string }
 		if kind == websocket.TextMessage && json.Unmarshal(first, &hello) == nil && slices.Contains(hello.Capabilities, "text") {
-			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.hub.setVoice, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }})
+			serveText(c, first, speech, listener{ask: p.askAloud, reset: func() {}, watch: p.watchVoice, carry: p.carryOn, notices: p.notices, speaks: p.canSpeakUp.Store, wakes: p.wakes, ringing: func() bool { return p.timers.ringing() || p.plans.ringing() }, words: p.pauseWords, times: times, early: p.early, listen: p.forVoice(), mend: p.mend})
 			return
 		}
 		servePCM(c, &received{kind, first}, recognize, p.hub.setVoice)
 	})
+}
+
+// wake starts a request on the Pi's microphone, for when there is no wake word.
+func (p *panel) wake(w http.ResponseWriter, r *http.Request, _ *session) {
+	if !receive(w, r, &struct{}{}) {
+		return
+	}
+	switch v, _ := p.hub.snapshot(); {
+	case v.State == voiceOffline || !p.canSpeakUp.Load():
+		fail(w, http.StatusConflict, "The Pi's microphone isn't connected.")
+	case v.State != voiceIdle && v.State != voiceFollowUp:
+		fail(w, http.StatusConflict, "Venus is busy. Try again in a moment.")
+	default:
+		select {
+		case p.wakes <- struct{}{}:
+		default: // It was pressed twice.
+		}
+		send(w, http.StatusOK, map[string]any{})
+	}
+}
+
+// watchVoice follows Voice for the page, and keeps the music out of its way.
+func (p *panel) watchVoice(state string, finished bool) {
+	p.hub.setVoice(state, finished)
+	p.ducks(state == voiceCapturing || state == voiceThinking || state == voiceSpeaking)
 }
 
 type received struct {

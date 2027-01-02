@@ -26,11 +26,10 @@ var lookalikes = strings.NewReplacer(
 	"‐", "-", "‑", "-", "‒", "-", "–", "-", "—", "-", "―", "-", "−", "-", "…", "...", "×", "*",
 	"ß", "SS", "æ", "AE", "Æ", "AE", "œ", "OE", "Œ", "OE", "ø", "O", "Ø", "O", "ł", "L", "Ł", "L")
 
-// fitBoard turns any text into lines the flaps can show. It follows sanitize()
-// in the Splitflap repo's CONTRACT.md. cut says some of the text didn't fit.
-func fitBoard(text string) (lines []string, cut bool) {
+// flapLetters replaces what the flaps don't have.
+func flapLetters(text string) string {
 	text = norm.NFKD.String(lookalikes.Replace(text))
-	text = strings.Map(func(r rune) rune {
+	return strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Mn, r) {
 			return -1
 		}
@@ -39,6 +38,12 @@ func fitBoard(text string) (lines []string, cut bool) {
 		}
 		return ' '
 	}, text)
+}
+
+// fitBoard turns any text into lines the flaps can show. It follows sanitize()
+// in the Splitflap repo's CONTRACT.md. cut says some of the text didn't fit.
+func fitBoard(text string) (lines []string, cut bool) {
+	text = flapLetters(text)
 	for _, para := range strings.Split(text, "\n") {
 		line := ""
 		for _, w := range strings.Fields(para) {

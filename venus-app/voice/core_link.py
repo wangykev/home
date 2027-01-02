@@ -42,7 +42,8 @@ def credentials():
 class Channel:
     """A fresh bounded mailbox for each handshake. Never reuse after disconnect."""
 
-    def __init__(self):
+    def __init__(self, tap=None):
+        self.tap = tap  # Gets each message that isn't sound, for a test report.
         self.lock = Lock()
         self.pending = deque()
         self.failed = False
@@ -52,15 +53,27 @@ class Channel:
         self.speaking = None  # The turn that incoming audio belongs to.
         self.speech = bytearray()
         self.speech_end = None
+        self.words = None  # Core's latest answer about a pause.
         self.ringing = False  # A timer is ringing in Core.
+        self.listens = False  # Core can hear a request as it is spoken.
+        self.listened = None  # What it heard, or why it couldn't.
+        self.judge = None  # The request whose pause it wants judged.
+        self.more = None  # What they added to a request, once Core has judged it.
+        self.going = None  # Whether they seem to be adding something.
+        self.line = None  # Said before an answer that takes a while.
+        self.spoke = None  # The turn that self.speech belongs to.
+        self.wake = False  # Somebody pressed the page's button.
+        self.notices = deque()  # Reminders to say when nobody is talking.
+        self.notice = None  # The one whose sound is arriving.
 
     def send(self, turn, kind, **fields):
         with self.lock:
             if self.failed:
                 return
             if kind == "reset":
-                self.pending.clear()
-                self.turn = self.reply = self.speech_end = None
+                # A finished answer still counts, and carries its timings.
+                self.pending = deque(item for item in self.pending if item[1] == "played")
+                self.turn = self.reply = self.speech_end = self.spoke = self.line = None
                 self.speech.clear()
             elif kind in ("wake", "ask"):
                 self.turn, self.reply = turn, None
@@ -85,6 +98,8 @@ class Channel:
                 raise ConnectionError("output overflow")
             if self.pending:
                 _, _, data, queued = self.pending.popleft()
+                if self.tap and isinstance(data, str):
+                    self.tap("to_core", data)
                 if monotonic() - queued > 1:
                     raise TimeoutError("stalled output")
                 return data
@@ -93,16 +108,42 @@ class Channel:
     def receive(self, raw):
         if isinstance(raw, bytes):
             with self.lock:
-                if self.speaking is None or len(raw) % 2 or len(self.speech) + len(raw) > MAX_SPEECH:
+                held = self.notice["pcm"] if self.notice else self.speech
+                if self.speaking is None or len(raw) % 2 or len(held) + len(raw) > MAX_SPEECH:
                     raise ValueError("unexpected Core audio")
+                if self.notice:
+                    held += raw
+                    return
                 if self.speaking == self.turn:  # Otherwise it's the rest of a dropped reply.
                     self.speech += raw
             return
         reply = json.loads(raw)
-        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing"):
+        if self.tap:
+            self.tap("from_core", raw)
+        if not isinstance(reply, dict) or reply.get("type") not in ("cancelled", "cancel", "done", "tts_end", "ringing", "words", "listened", "judge", "more", "going", "wait", "notice", "wake", "ignored"):
             raise ValueError("unexpected Core response")
         if reply["type"] == "ringing":
             self.ringing = reply.get("on") is True
+            return
+        if reply["type"] == "words":
+            self.words = reply
+            return
+        if reply["type"] == "listened":
+            self.listened = reply
+            return
+        if reply["type"] == "judge":
+            self.judge = reply.get("session_id")
+            return
+        if reply["type"] == "more":
+            self.more = reply
+            return
+        if reply["type"] == "ignored":
+            return  # Only for a test report.
+        if reply["type"] == "wake":
+            self.wake = True
+            return
+        if reply["type"] == "going":
+            self.going = reply
             return
         turn = reply.get("session_id")
         with self.lock:
@@ -110,13 +151,29 @@ class Channel:
                 if turn is None or turn != self.speaking:
                     raise ValueError("unexpected end of speech")
                 self.speaking = None
-                if turn == self.turn:
+                if self.notice:
+                    self.notice["done"] = True
+                    self.notice = None
+                elif self.line and self.line.get("going"):
+                    self.line["going"] = False  # The answer is still to come.
+                elif turn == self.turn:
                     self.speech_end = reply
                 return
-            if reply.get("speech") is True:
+            if reply["type"] == "notice":
+                self.notice = {"text": reply.get("answer"), "pcm": bytearray(), "done": False, "at": monotonic()}
+                self.notices.append(self.notice)
+                self.speaking = turn
+                return
+            if reply["type"] == "wait":
+                self.line = dict(reply, going=True)
+            if reply["type"] == "wait" or reply.get("speech") is True:
                 self.speaking = turn
                 self.speech_end = None
-                self.speech.clear()
+                if self.spoke != turn:  # An answer carries on from the line before it.
+                    self.speech.clear()
+                    self.spoke = turn
+            if reply["type"] == "wait":
+                return
             if self.turn and self.turn == turn:
                 self.reply = reply
 
@@ -129,6 +186,20 @@ class Channel:
             self.speech.clear()
             return pcm, self.speech_end
 
+    def reminder(self, notice):
+        """The same for a notice. A lost connection ends it."""
+        with self.lock:
+            pcm = bytes(notice["pcm"])
+            notice["pcm"].clear()
+            return pcm, notice["done"] or self.failed
+
+    def judged(self, turn):
+        """Core's (wait, ends) in ms for the words sent as this turn, or None before it answers."""
+        reply = self.words
+        if not reply or reply.get("session_id") != turn:
+            return None
+        return tuple(ms if type(ms) is int and 0 <= ms <= 5000 else 0 for ms in (reply.get("wait"), reply.get("ends")))
+
     def result(self, turn):
         with self.lock:
             if self.reply and self.turn == turn:
@@ -140,6 +211,7 @@ class Channel:
         with self.lock:
             self.failed = True
             self.ringing = False
+            self.notices.clear()
             self.close_code = close_code
             self.pending.clear()
             self.reply = None
@@ -157,6 +229,7 @@ class Link:
         self.ring = ring  # Ask to hear about ringing timers.
         self.keep = keep  # Outlast Core restarts, and start without it.
         self.channel = None
+        self.tap = None
         self.stop = Event()
         self.started = Event()
         self.error = "Core handshake timed out. Check the tunnel and port."
@@ -178,7 +251,7 @@ class Link:
         problem = None
         profile = {"speech": self.speech} if self.speech else {}
         if self.speech == "gemini":
-            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.wanted + ["ring"] * self.ring}
+            hello = {"type": "hello", "version": 1, "capabilities": ["text"] + ["tts"] * self.wanted + ["ring"] * self.ring + ["listen"]}
             ready = dict(hello, type="ready")
             label = "text v1 | active transcripts to Core"
         else:
@@ -189,19 +262,20 @@ class Link:
                 async with LocalSocket(
                     self.url, additional_headers={"Authorization": "Bearer " + self.token},
                     proxy=None, compression=None, open_timeout=2, close_timeout=0.5,
-                    ping_interval=3, ping_timeout=3, max_size=4096, max_queue=4, write_limit=8192,
+                    ping_interval=3, ping_timeout=3, max_size=8192, max_queue=4, write_limit=8192,
                 ) as ws:
                     await asyncio.wait_for(ws.send(json.dumps(hello)), 1)
                     raw = await asyncio.wait_for(ws.recv(), 3)
                     reply = json.loads(raw) if isinstance(raw, str) else None
-                    if reply == ready:
-                        self.spoken = self.wanted
-                    elif self.wanted and reply == dict(ready, capabilities=[c for c in ready["capabilities"] if c != "tts"]):
-                        self.spoken = False
-                    else:
+                    got = reply.get("capabilities") if isinstance(reply, dict) else None
+                    # Core may have no voice, or nobody to listen along.
+                    if not isinstance(got, list) or reply != dict(ready, capabilities=[
+                            c for c in ready["capabilities"] if c in got or self.speech != "gemini" or c not in ("tts", "listen")]):
                         raise ValueError("incompatible ready")
+                    self.spoken = self.wanted and "tts" in got
                     delay, problem = 0.25, None
-                    channel = Channel()
+                    channel = Channel(self.tap)
+                    channel.listens = "listen" in got
                     self.channel = channel
                     print(f"Core ready | {label}", flush=True)
                     self.started.set()

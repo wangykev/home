@@ -17,7 +17,7 @@ FILES = ("venus-core", *VOICE)
 # The working Voice is a separate download. Installed updaters refuse a Core
 # archive with files they don't know.
 LISTEN = (*VOICE, *(f"voice/{name}" for name in (
-    "session.py", "core_link.py", "meter.py", "playback.py", "ring.py", "voice_config.py", "wake.py",
+    "session.py", "core_link.py", "live.py", "meter.py", "pause.py", "playback.py", "ring.py", "get-turn.sh", "voice_config.py", "wake.py",
     "voice.example.yaml", "benchmark/handsfree.py", "benchmark/score.py", "benchmark/tune.py")))
 
 
@@ -103,6 +103,8 @@ def package_voice(directory, version, commit):
     archive = directory / f"{version}-voice.tar.gz"
     sources = {name: APP / name for name in LISTEN}
     sources["voice/update.py"] = APP / "deploy/voice_update.py"
+    # Beside the others, because older updaters know only two folders.
+    sources |= {f"voice/{name}": APP / "voice/turn" / name for name in ("serve.py", "hear.py", "detect.py", "get_models.py")}
     contents = {"manifest.json": json.dumps({"version": version, "commit": commit}).encode()}
     for name, source in sources.items():
         if source.resolve() != source:

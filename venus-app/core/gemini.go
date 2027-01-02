@@ -18,8 +18,9 @@ import (
 // On a free key in December 2026, 3.1 Flash-Lite answered in about 0.6 seconds,
 // while 3.5 often took 3 to 15 or was overloaded. Google retires 3.1 on May 7, 2027.
 const (
-	geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
-	backupURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+	geminiHost = "https://generativelanguage.googleapis.com/"
+	geminiURL  = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
+	backupURL  = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
 )
 
 const instructions = "You are Venus, a voice assistant. Answer in one or two concise, natural sentences suitable for speech. Use plain text. Resolve follow-ups from this conversation. Ask a short question if unclear. You have no device control, live sensors, web access or tools. Never claim you performed an action."
@@ -102,8 +103,9 @@ func geminiWriter(keys ...string) writer {
 }
 
 // Now and then Google holds a request for up to 15 seconds, or says a model is
-// overloaded. The other model is rarely slow at the same moment.
-const secondTry = 1500 * time.Millisecond
+// overloaded. The other model is rarely slow at the same moment, and was the
+// quicker one on 2027-01-01, at about 0.45 seconds.
+const secondTry = time.Second
 
 // refused says another model might still answer.
 func refused(err error) bool {
@@ -150,6 +152,25 @@ func hedged(ctx context.Context, wait time.Duration, first, second func(context.
 		}
 	}
 	return r.text, r.err
+}
+
+// openEarly returns what connects to a service before there is a question for
+// it. Go hangs up after 90 quiet seconds, and connecting again takes 0.06 to
+// 0.16. Every client without its own transport shares the connection.
+func openEarly(address string) func() {
+	var last atomic.Int64
+	client := &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return func() {
+		now, was := time.Now().UnixMilli(), last.Load()
+		if now-was < 60_000 || !last.CompareAndSwap(was, now) {
+			return
+		}
+		go func() {
+			if res, err := client.Head(address); err == nil {
+				res.Body.Close()
+			}
+		}()
+	}
 }
 
 func gemini(keys ...string) responder {
@@ -209,7 +230,9 @@ func geminiPost(ctx context.Context, client *http.Client, address, key string, d
 	if err != nil {
 		return unavailable
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
+	traced, done := timeRequest(ctx, "gemini")
+	defer done()
+	req, err := http.NewRequestWithContext(traced, http.MethodPost, address, bytes.NewReader(body))
 	if err != nil {
 		return unavailable
 	}

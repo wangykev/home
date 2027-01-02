@@ -38,19 +38,29 @@ type plan struct {
 	Text  string    `json:"text"`  // "call your mom" or "show the weather". It can be empty.
 	Link  string    `json:"link"`  // to, that or about, before a reminder's text.
 	At    time.Time `json:"at"`
-	Days  int       `json:"days"` // A bit for each weekday it repeats on, from Sunday. 0 is once.
-	Done  bool      `json:"done"` // It came up at At, and is on the page a while longer.
-	Say   string    `json:"say"`  // What to say about it then.
-	Ring  int       `json:"ring"` // Seconds of chimes.
-	When  string    `json:"when"` // For the page.
+	Days  int       `json:"days"`            // A bit for each weekday it repeats on, from Sunday. 0 is once.
+	Done  bool      `json:"done"`            // It came up at At, and is on the page a while longer.
+	Say   string    `json:"say"`             // What to say about it then.
+	Ring  int       `json:"ring"`            // Seconds of chimes.
+	When  string    `json:"when"`            // For the page.
+	Back  *putBack  `json:"back,omitempty"`  // Puts things back instead of carrying out Text.
+	After string    `json:"after,omitempty"` // What it waits for instead of a time. Then At is when to forget it.
+	Event string    `json:"event,omitempty"` // The same in words.
+	Song  string    `json:"song,omitempty"`  // What played when they asked.
+	Voice string    `json:"voice,omitempty"` // Whose voice says it. Empty is the usual one.
+	Who   string    `json:"who,omitempty"`   // Who should come in.
+	Greet bool      `json:"greet,omitempty"` // Text is what to say to them.
+	Lobby bool      `json:"lobby,omitempty"` // Who must have been let in downstairs first.
+	Since time.Time `json:"since,omitzero"`  // When it was asked.
 }
 
 type plans struct {
 	mu   sync.Mutex
 	list []*plan
 	next int
-	last int    // The newest, for "cancel that".
-	file string // Empty keeps them in RAM.
+	last int        // The newest, for "cancel that".
+	file string     // Empty keeps them in RAM.
+	said func(plan) // Hears what came up. May be nil.
 
 	// Waiting for an answer to "When?". Held with chat.turn.
 	asking *plan
@@ -85,7 +95,9 @@ func (s *plans) snapshot() []plan {
 	out := make([]plan, 0, len(s.list))
 	for _, x := range s.list {
 		one := *x
-		one.When = sayWhen(x.At, time.Now(), x.Days)
+		if one.When = sayWhen(x.At, time.Now(), x.Days); x.After != "" {
+			one.When = x.Event
+		}
 		out = append(out, one)
 	}
 	slices.SortStableFunc(out, func(a, b plan) int { return a.At.Compare(b.At) })
@@ -164,6 +176,9 @@ func (s *plans) due(now time.Time) (out []plan, changed bool) {
 		case x.Done || now.Before(x.At):
 			kept = append(kept, x)
 			continue
+		case x.After != "": // It never happened.
+			changed = true
+			continue
 		}
 		changed = true
 		out = append(out, *x)
@@ -188,6 +203,9 @@ func (s *plans) finish(x plan, say string, ring int) {
 	x.ID, x.Done, x.Days, x.Say, x.Ring, x.At = s.next, true, 0, say, ring, time.Now()
 	s.list = append(s.list, &x)
 	s.saveLocked()
+	if s.said != nil {
+		s.said(x)
+	}
 }
 
 func (x plan) what() string {
@@ -207,7 +225,7 @@ func (s *plans) describe() string {
 			out = append(out, "just came up: "+x.what())
 		} else {
 			when := x.When
-			if time.Until(x.At) < time.Hour {
+			if x.After == "" && time.Until(x.At) < time.Hour {
 				when += ", in " + left(x.At)
 			}
 			out = append(out, when+": "+x.what())
@@ -760,11 +778,11 @@ func (p *panel) schedule(x *exchange, one plan, when moment) (string, error) {
 	if when.at.Sub(now) > maxAhead {
 		return "I can plan up to a year ahead.", nil
 	}
-	one.At, one.Days = when.at.Round(0), when.days
+	one.At, one.Days, one.After, one.Event = when.at.Round(0), when.days, "", ""
 	if one.Do {
 		w := split(one.Text)
-		if aboutDoors(w) && doorCommand(w) {
-			return "", homeError{doorsOff}
+		if err := p.doorLater(one.Text); err != nil {
+			return "", err
 		}
 		// Voice can't start talking by itself yet, so the board has to do.
 		if p.room == nil && p.board != nil && w.opens(phrases("tell", "read", "give")) > 0 {
@@ -960,6 +978,9 @@ func (p *panel) listPlans(ctx context.Context, x *exchange, show, next bool) (st
 		}
 		said = append(said, upperFirst(one.When)+": "+one.what()+".")
 		at := strings.ReplaceAll(one.At.Format("3:04PM"), ":00", "")
+		if one.After != "" {
+			at = strings.ToUpper(strings.Fields(one.After)[0])
+		}
 		what, _ := fitBoard(one.what())
 		row := at + " " + strings.Join(what, " ")
 		rows = append(rows, strings.TrimSpace(row[:min(len(row), boardCols)]))
@@ -1056,6 +1077,7 @@ func (p *panel) keepTime() {
 }
 
 func (p *panel) comeUp(now time.Time) {
+	p.notice()
 	due, changed := p.plans.due(now)
 	for _, x := range due {
 		p.fire(x, now)
@@ -1067,6 +1089,9 @@ func (p *panel) comeUp(now time.Time) {
 
 func (p *panel) fire(x plan, now time.Time) {
 	late := now.Sub(x.At)
+	if p.inMommyMode() && p.mommy != nil {
+		x.Voice = mommy
+	}
 	if x.Do {
 		if late > lateRequest {
 			p.hub.log("bad", "Missed a planned request, because Core wasn't running")
@@ -1091,6 +1116,8 @@ func (p *panel) fire(x plan, now time.Time) {
 		}
 	case x.Text == "":
 		say = "This is your " + hourText(x.At) + " reminder."
+	case x.Event != "" && x.Link == "":
+		say = upperFirst(x.Text) + "." // "Tell me when the door opens."
 	case late > lateRequest:
 		say = "Reminder from " + strings.TrimPrefix(hourText(x.At), "at ") + ", when I was off: " + x.Text + "."
 	}
@@ -1124,13 +1151,18 @@ func (p *panel) carryOutPlan(x plan) {
 		}
 	}
 	defer p.leave()
-	e := exchange{Question: x.Text, planned: true}
+	if x.Back != nil {
+		p.putThingsBack(ctx, x)
+		return
+	}
+	e := exchange{Question: x.Text, Voice: x.Voice, planned: true, greet: x.Greet, who: x.Who}
 	err := p.answer(ctx, &e, "planned")
+	x.Voice = e.Voice
 	switch {
 	case err != nil:
 		p.plans.finish(x, "I couldn't "+toYou(split(lowerFirst(x.Text)))+". "+explain(err), 0)
 		p.hub.log("bad", "A planned request failed")
-	case e.To != "board" && (split(x.Text).opens(sayWords) > 0 || split(x.Text).opens(phrases("give")) > 0):
+	case x.Greet || e.To != "board" && (split(x.Text).opens(sayWords) > 0 || split(x.Text).opens(phrases("give")) > 0):
 		p.plans.finish(x, e.Answer, 0)
 		p.hub.log("good", "Carried out a planned request")
 	default: // Lights and the board speak for themselves.

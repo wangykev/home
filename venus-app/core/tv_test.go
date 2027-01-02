@@ -26,6 +26,8 @@ func TestTVAsked(t *testing.T) {
 		"play Stranger Things on Netflix": "pick|Netflix", "watch The Mandalorian on Disney Plus": "pick|Disney Plus", "play Stranger Things on Netflix on the TV": "pick|Netflix",
 		"play pasta videos on YouTube": "find|pasta videos", "search YouTube for Mr. Beast": "find|Mr. Beast", "Open YouTube and search for cat videos": "find|cat videos", "play lo-fi beats on YouTube": "find|lo-fi beats", "show me how to boil pasta on YouTube": "find|how to boil pasta",
 		"find me a video about black holes": "find|black holes", "play a relaxing fireplace on the TV": "find|a relaxing fireplace", "show me a video of a cat": "find|a cat", "watch cooking tutorials": "find|cooking tutorials", "search for funny dogs on YouTube": "find|funny dogs", "play Hello by Adele on YouTube": "find|Hello by Adele",
+		"show the lyrics on the TV": "lyrics", "Show me the lyrics.": "lyrics", "can I see the lyrics to this song?": "lyrics", "put the lyrics on the TV": "lyrics", "open lyrics": "lyrics", "turn the lyrics off": "home", "hide the lyrics": "home", "close the lyrics on the TV": "home",
+		"put up the words to this song so I can sing along": "lyrics", "what do the lyrics mean?": "", "show me the lyrics to Hello by Adele": "", "show the lyrics on the board": "", "what are the lyrics about?": "", "who wrote the lyrics?": "",
 		"turn off the TV in 10 minutes": "later", "turn on the TV at 7 pm": "later",
 		// For something else, or only a question.
 		"what's on Netflix?": "", "who created YouTube?": "", "how do I turn on the TV?": "", "play Hello by Adele": "", "play a game": "", "play some jazz": "", "how much does Netflix cost?": "", "open the door": "", "is the door open?": "",
@@ -94,10 +96,37 @@ func TestTVOrMusic(t *testing.T) {
 		{nil, "turn on the TV and play some jazz", "The TV is on. Playing Jazz.", false, true, 30, 50},
 		{nil, "play cat videos on YouTube and turn it up", "Here's YouTube with cat videos. TV volume 40%.", true, false, 40, 50},
 		{nil, "play videos about cats and dogs on YouTube", "Here's YouTube with cats and dogs.", true, false, 30, 50},
+		{nil, "show the lyrics", "Nothing is playing. Ask for a song first, then for its lyrics.", false, false, 30, 50},
+		{[]string{"play some jazz"}, "show the lyrics on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{nil, "play Hello by Adele and show the lyrics on the TV", "Playing Hello by Adele. Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz", "show the lyrics on the TV"}, "pause", "Paused.", true, false, 30, 50},
+		{[]string{"play some jazz", "show the lyrics on the TV"}, "turn it down", "Volume 35%.", true, true, 30, 35},
+		{[]string{"play some jazz", "show the lyrics on the TV"}, "next song", "This is Jazz, song 2.", true, true, 30, 50},
+		{[]string{"play some jazz", "show the lyrics on the TV"}, "hide the lyrics", "The TV is on its home screen.", false, true, 30, 50},
+		{[]string{"play some jazz"}, "display it on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "show this song on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "show what's playing on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "show the words on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "show what she's singing on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "cast the lyrics to the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "I want to see the lyrics on the big screen", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "move the sound to the TV", "I can't move the sound to the TV yet, so it's still playing here. I can show the lyrics there if you like.", false, true, 30, 50},
+		{[]string{"play some jazz"}, "play this on the TV", "I can't move the sound to the TV yet, so it's still playing here. I can show the lyrics there if you like.", false, true, 30, 50},
+		{[]string{"play some jazz"}, "switch the music to the TV", "I can't move the sound to the TV yet, so it's still playing here. I can show the lyrics there if you like.", false, true, 30, 50},
+		{[]string{"play some jazz"}, "play the music through the TV speakers", "I can't move the sound to the TV yet, so it's still playing here. I can show the lyrics there if you like.", false, true, 30, 50},
+		{[]string{"play some jazz"}, "put it on the TV", "I can't move the sound to the TV yet, so it's still playing here. I can show the lyrics there if you like.", false, true, 30, 50},
+		{[]string{"play some jazz"}, "use the TV speakers", "I can't move the sound to the TV yet, so it's still playing here. I can show the lyrics there if you like.", false, true, 30, 50},
+		{nil, "move the sound to the TV", "I can't play my sound through the TV yet, only here.", false, false, 30, 50},
+		{[]string{"play some jazz", "what do the lyrics mean?"}, "put it on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz", "how do I make carbonara?"}, "show it on the TV", "Here's YouTube with carbonara.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "show cat videos on the TV", "Here's YouTube with cat videos.", true, true, 30, 50},
+		{[]string{"play some jazz", "turn on the TV"}, "display it on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz"}, "have the lyrics come up on the TV", "Opening the lyrics on the TV.", true, true, 30, 50},
+		{[]string{"play some jazz", "play cat videos on YouTube"}, "show it on the TV", "Here's YouTube with carbonara.", true, true, 30, 50},
 		{nil, "pause the TV", "The TV is off.", false, false, 30, 50},
 		{nil, "turn on the TV and turn off the lights", "The TV is on. Turned off all the living room lights.", false, false, 30, 50},
 	} {
-		p, tv, music := tvPanel(nil)
+		p, tv, music := tvPanel(func(context.Context, []message) (string, error) { return "QUERY: carbonara", nil })
 		for _, f := range tc.first {
 			say(t, p, f)
 		}
@@ -281,6 +310,27 @@ func TestHomeTV(t *testing.T) {
 	tv.read(ctx)
 	if s := tv.now(); s.App != "Netflix" || s.Showing != "" || s.Paused {
 		t.Errorf("netflix = %+v", s)
+	}
+	f.took()
+	tv.appWait = 4 * time.Millisecond
+	const spotify = "remote/turn_on remote.tv spotify://<nil>"
+	if opened, err := tv.lyrics(ctx); opened || err != nil {
+		t.Errorf("lyrics without a path = %v, %v", opened, err)
+	}
+	check("only Spotify", nil, spotify)
+	tv.path = tvPath("dpad_down, WAIT, DPAD_CENTER")
+	if _, err := tv.lyrics(ctx); err == nil {
+		t.Error("pressed buttons in Netflix")
+	}
+	check("not in front", nil, spotify)
+	f.app = "com.spotify.tv.android"
+	opened, err := tv.lyrics(ctx)
+	check("lyrics", err, spotify, "remote/send_command remote.tv <nil>DPAD_DOWN", "remote/send_command remote.tv <nil>DPAD_CENTER")
+	if tv.read(ctx); !opened || tv.now().Showing != lyricsShown {
+		t.Errorf("lyrics = %v, %+v", opened, tv.now())
+	}
+	if tvPath("DPAD_DOWN, rm -rf") != nil {
+		t.Error("a strange button")
 	}
 	for _, want := range []int{40, 10, 0} {
 		if err := tv.setVolume(ctx, want); err != nil || tv.now().Volume != want {

@@ -114,6 +114,7 @@ var (
 	playWords   = phrases("play", "start playing", "listen to", "i want to listen to", "i wanna listen to", "id like to listen to", "i would like to listen to", "i feel like listening to", "play back")
 	maybeWords  = phrases("put on", "start", "i want to hear", "i wanna hear", "id like to hear", "i would like to hear", "let me hear", "throw on", "shuffle")
 	wantWords   = phrases("i want", "i need", "give me", "how about", "we need", "i could use")
+	putOn       = phrases("put on", "throw on", "play")
 	musicWords  = set("music", "song", "songs", "playlist", "album", "track", "tracks", "tunes", "jazz", "rock", "pop", "rap", "hiphop", "classical", "lofi", "blues", "reggae", "metal", "techno", "edm", "soul", "funk", "disco", "indie", "kpop", "rnb", "beats", "spotify")
 	notMusic    = []string{" game ", " games ", " chess ", " checkers ", " trivia ", " quiz ", " cards ", " poker ", " hangman ", " dead ", " prank ", " paper scissors ", " charades ", " hide and seek ", " 20 questions ", " twenty questions ", " truth or dare ", " would you rather ", " along ", " joke ", " role ", " news ", " catch ", " soccer ", " basketball ", " tennis ", " guitar ", " lottery "}
 	onScreen    = []string{" youtube ", " netflix ", " hulu ", " disney plus ", " on the tv ", " on tv ", " on my tv ", " on the television ", " a movie ", " the movie ", " a video ", " the video ", " videos ", " a show ", " an episode ", " the next episode "}
@@ -350,6 +351,9 @@ func (p *panel) mediaSays(text, before string) (do func(context.Context, *exchan
 			return music(a), a.do == "play"
 		}
 	}
+	if a, ok := p.songOnTV(text, before); ok {
+		return func(ctx context.Context, x *exchange) (string, error) { return p.doTV(ctx, x, text, a) }, false
+	}
 	if a, ok := p.tvSays(text); ok {
 		return func(ctx context.Context, x *exchange) (string, error) { return p.doTV(ctx, x, text, a) }, a.do == "youtube" || a.do == "open"
 	}
@@ -398,6 +402,17 @@ func (p *panel) musicAnd(text string) (first, second string, ok bool) {
 			}
 			_, ok := tvAsked(w.raw())
 			return ok && p.tv != nil
+		}
+		// "Dim the lights and put on something relaxing": Gemini would answer only one half.
+		lamps := func(w words) bool {
+			return w.opens(otherOrders) > 0 && slices.ContainsFunc(w, func(x word) bool { return lampWords[x.key] })
+		}
+		tune := func(w words) bool {
+			return !slices.ContainsFunc(w, func(x word) bool { return lampWords[x.key] }) &&
+				(w.opens(putOn) > 0 || slices.ContainsFunc(w, func(x word) bool { return musicWords[x.key] }))
+		}
+		if p.player != nil && (lamps(left) && tune(right) || tune(left) && lamps(right)) {
+			return left.raw(), right.raw(), true
 		}
 		if !sentence && (!order(left) || !order(right)) {
 			continue

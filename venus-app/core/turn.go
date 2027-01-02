@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,8 +39,15 @@ type turnJudge struct {
 
 // smartTurn returns nil when voice/get-turn.sh hasn't been run.
 func smartTurn(root string) *turnJudge {
-	script, _ := filepath.Abs(filepath.Join(root, "voice", "turn", "serve.py"))
-	model := filepath.Join(root, "voice", "turn", "models", "smart-turn-v3.2-cpu.onnx")
+	return turnTool(root, "serve.py", "smart-turn-v3.2-cpu.onnx")
+}
+
+// voiceEar hears voices in a noisy room, with Silero.
+func voiceEar(root string) *turnJudge { return turnTool(root, "hear.py", "silero_vad.onnx") }
+
+func turnTool(root, program, needs string) *turnJudge {
+	script, _ := filepath.Abs(filepath.Join(root, "voice", "turn", program))
+	model := filepath.Join(root, "voice", "turn", "models", needs)
 	for _, name := range []string{"Scripts/python.exe", "bin/python"} {
 		// Not made absolute through links, or Python would leave its own folder.
 		python, _ := filepath.Abs(filepath.Join(root, "build", "turn", "venv", filepath.FromSlash(name)))
@@ -85,6 +93,7 @@ func (j *turnJudge) open() error {
 	j.in, j.out, j.stop = in, lines, cmd.Process.Kill
 	if line, err := j.line(20 * time.Second); err != nil || line != "ready" {
 		j.close()
+		j.failed = time.Now()
 		return noTurn
 	}
 	return nil
@@ -97,7 +106,7 @@ func (j *turnJudge) close() {
 		for range rest {
 		}
 	}(j.out)
-	j.in, j.failed = nil, time.Now()
+	j.in = nil
 }
 
 func (j *turnJudge) line(wait time.Duration) (string, error) {
@@ -115,6 +124,18 @@ func (j *turnJudge) line(wait time.Duration) (string, error) {
 // score is how finished the speech sounds, from 0 to 1.
 func (j *turnJudge) score(pcm []byte) (float64, error) {
 	pcm = pcm[max(len(pcm)-turnWindow, 0):]
+	return j.ask(uint32(len(pcm)), pcm)
+}
+
+var listeners atomic.Uint32
+
+// listener says how likely each 32 ms of somebody's sound is a voice.
+func (j *turnJudge) listener() func([]byte) (float64, error) {
+	who := listeners.Add(1)
+	return func(frame []byte) (float64, error) { return j.ask(who, frame) }
+}
+
+func (j *turnJudge) ask(head uint32, pcm []byte) (float64, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.in == nil {
@@ -122,10 +143,10 @@ func (j *turnJudge) score(pcm []byte) (float64, error) {
 			return 0, err
 		}
 	}
-	_, err := j.in.Write(append(binary.LittleEndian.AppendUint32(nil, uint32(len(pcm))), pcm...))
+	_, err := j.in.Write(append(binary.LittleEndian.AppendUint32(nil, head), pcm...))
 	line := ""
 	if err == nil {
-		line, err = j.line(2 * time.Second)
+		line, err = j.line(5 * time.Second) // A busy computer is slow, not broken. The page stops waiting before this.
 	}
 	n, bad := strconv.ParseFloat(line, 64)
 	if err != nil || bad != nil {

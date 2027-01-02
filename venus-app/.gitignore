@@ -17,3 +17,7 @@ models/
 hey_venus.zip
 *.tflite
 recordings/
+
+# Test reports have recordings of people.
+venus-report-*
+reports/

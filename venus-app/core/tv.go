@@ -35,12 +35,15 @@ type screen struct {
 // video is something on YouTube. Without an ID it is only a search.
 type video struct{ ID, Title string }
 
+const lyricsShown = "Lyrics" // In screen.Showing.
+
 type television interface {
 	now() screen // The latest known, without waiting.
 	power(ctx context.Context, on bool) error
 	open(ctx context.Context, a tvApp) error // Also switches it on.
 	youtube(ctx context.Context, v video) error
-	press(ctx context.Context, button string) error // play, pause, next, back, forward, rewind, home, mute, unmute, louder or quieter
+	lyrics(ctx context.Context) (opened bool, err error) // Spotify's own. false leaves it on Spotify's first screen.
+	press(ctx context.Context, button string) error      // play, pause, next, back, forward, rewind, home, mute, unmute, louder or quieter
 	setVolume(ctx context.Context, percent int) error
 }
 
@@ -81,7 +84,7 @@ func appNamed(name string) (tvApp, bool) {
 }
 
 type tvAsk struct {
-	do    string // on, off, open, youtube, a button, volume, what, loudness, later
+	do    string // on, off, open, youtube, lyrics, sound, a button, volume, what, loudness, later
 	level int
 	app   tvApp
 	query string
@@ -90,16 +93,20 @@ type tvAsk struct {
 }
 
 const (
-	aTV    = `(?:(?:the|my|our) )?(?:tv|television|telly|google tv)`
-	aFilm  = `(?:(?:the|this|that|my) )?(?:movie|film|show|video|episode|youtube|netflix|youtube video)`
-	tvNoun = `(?:` + aTV + `|` + aFilm + `)`
-	tvLoud = `(?:(?:the )?(?:volume (?:on|of) ` + tvNoun + `|(?:tv|television) (?:volume|sound))|` + tvNoun + `)`
+	aTV      = `(?:(?:the|my|our) )?(?:tv|television|telly|google tv|big screen)`
+	aFilm    = `(?:(?:the|this|that|my) )?(?:movie|film|show|video|episode|youtube|netflix|youtube video)`
+	theWords = `(?:the |its |this songs )?(?:(?:song )?lyrics(?: (?:to|for|of) (?:this|it|that|the song|this song|this one|that song))?|words (?:to|of) (?:this|the|that) song)`
+	tvNoun   = `(?:` + aTV + `|` + aFilm + `)`
+	tvLoud   = `(?:(?:the )?(?:volume (?:on|of) ` + tvNoun + `|(?:tv|television) (?:volume|sound))|` + tvNoun + `)`
 )
 
 var (
 	tvRules = []musicRule{
 		rule("on", `(?:turn|switch|power) on `+aTV, `(?:turn|switch|power|put) `+aTV+` (?:back )?on(?: again)?`, `wake (?:up )?`+aTV),
 		rule("off", `(?:turn|switch|shut|power) off `+aTV, `(?:turn|switch|shut|power) `+aTV+` (?:back )?off(?: again)?`),
+		rule("lyrics", `(?:(?:show|display|open|open up|put|put on|put up|pull up|bring up|throw|throw up|move|send|cast|switch|turn on|see|let me see|i want to see|i want|get|start) )?(?:me |us )?`+theWords+`(?: up| on| over)?(?: (?:on|onto|to) `+aTV+`)?(?: so (?:i|we) can (?:sing(?: along| it)?|read along))?`, `(?:have|make|get|let) `+theWords+` (?:come up|show up|show|appear|pop up|up)(?: (?:on|onto|to) `+aTV+`)?`, `sing along(?: mode)?`, `karaoke(?: mode)?`,
+			`(?:show|display|put|put up|throw|throw up|see|i want to see) (?:me |us )?(?:the words|what (?:shes|hes|theyre|they are|she is|he is) singing)(?: up)? (?:on|onto|to) `+aTV),
+		rule("home", `(?:hide|close|turn off|remove|take down|take off|stop showing|get rid of|exit) `+theWords+`(?: (?:on|from|off) `+aTV+`)?`, `turn `+theWords+` off`),
 		rule("pause", `(?:pause|stop|freeze) `+tvNoun, `(?:turn|shut) off `+aFilm, `(?:turn|shut) `+aFilm+` off`),
 		rule("play", `(?:resume|unpause|continue|restart) `+tvNoun, `(?:play|start) `+tvNoun+` again`, `(?:keep|continue|resume) (?:watching|playing `+tvNoun+`)`),
 		rule("next", `(?:next|skip|skip to the next) (?:the |this |that )?(?:video|episode)`, `(?:play|go to) the next (?:video|episode)`, `skip (?:the |this )?(?:ad|intro)`),
@@ -112,6 +119,8 @@ var (
 		rule("what", `what(?:s| is) (?:on|playing on|showing on) `+aTV, `is `+aTV+` (?:on|off)`, `what (?:are we|am i) watching`, `what (?:video|show|movie|app) is (?:this|that|on|playing)(?: on `+aTV+`)?`, `what(?:s| is) `+aTV+` (?:showing|playing|doing)`),
 		rule("loudness", `how loud is `+tvLoud, `what(?:s| is) `+tvLoud+`(?: at| set to)?`),
 	}
+	tvSound  = regexp.MustCompile(`^(?:(?:move|switch|transfer|send|cast|change|put|play|get|shift|bring|route|output) (?:the |this |that |your )?(?:sound|audio)(?: over| out)?(?: (?:on|onto|to|through|from|over|out of))+ ` + aTV + `(?:s)?(?: speakers?)?|use ` + aTV + `(?:s)? (?:speakers?|sound)(?: instead)?)$`)
+	tvSong   = regexp.MustCompile(`^(show|show me|display|put|put up|throw|throw up|pull up|bring up|play|move|switch|transfer|send|cast|get|shift) (it|this|that|them|those|these|(?:the|this|that) (?:song|music|track)|whats playing|spotify)(?: up| over| out)?(?: (?:on|onto|to|through|from|over|out of))+ ` + aTV + `(?:s)?(?: speakers?)?(?: instead| too| as well)?$`)
 	tvLevel  = regexp.MustCompile(`^(?:set |turn |put |change )?` + tvLoud + `(?: up| down)?(?: volume)?(?: to| at)? (\d{1,3})(?: percent)?$`)
 	tvOpen   = phrases("open", "open up", "launch", "start", "start up", "go to", "switch to", "put on", "pull up", "bring up", "load", "turn on", "play", "show me", "show", "watch", "i want to watch", "lets watch")
 	tvFind   = phrases("play", "put on", "watch", "find", "find me", "search for", "search", "look up", "look for", "show", "show me", "pull up", "bring up", "i want to watch", "i want to see", "id like to watch", "lets watch", "start", "start playing", "open", "throw on", "turn on", "get me", "i wanna watch", "listen to", "youtube", "display")
@@ -123,6 +132,39 @@ var (
 	mediaOff = regexp.MustCompile(`^(?:turn|shut|switch) (?:(?:it|that|this) off|off (?:it|that|this))$`)
 	ofMusic  = []string{" music ", " song ", " songs ", " track ", " playlist ", " album ", " spotify ", " radio ", " singing ", " sings ", " sang "}
 )
+
+// songOnTV reads "show it on the TV" while a song is on. Without it, "it" would
+// become a YouTube video that plays over the song. "Show it" is about the
+// lyrics, because a song has nothing else to show, and "play it" the sound.
+func (p *panel) songOnTV(text, before string) (tvAsk, bool) {
+	if p.tv == nil {
+		return tvAsk{}, false
+	}
+	k := strings.TrimSpace(fillers.ReplaceAllString(" "+commandWords(text).keys(), ""))
+	if tvSound.MatchString(k) {
+		return tvAsk{do: "sound"}, true
+	}
+	m := tvSong.FindStringSubmatch(k)
+	if m == nil || p.player == nil || p.player.now().Title == "" {
+		return tvAsk{}, false
+	}
+	verb, what := m[1], m[2]
+	lyrics := false
+	if n := len(p.chat.exchanges); n > 0 && before == "" {
+		before = p.lastNote()
+		if app := p.tv.now().App; before == "TV" && (app == "" || app == "Spotify") {
+			before = "Music" // "Turn on the TV" came in between.
+		}
+		lyrics = mentions(p.chat.exchanges[n-1].Question, []string{" lyrics ", " words "})
+	}
+	if slices.Contains([]string{"it", "this", "that", "them", "those", "these"}, what) && !lyrics && before != "Music" {
+		return tvAsk{}, false // Such as the recipe they just asked about.
+	}
+	if verb == "show" || verb == "show me" || verb == "display" || lyrics && verb != "play" {
+		return tvAsk{do: "lyrics"}, true
+	}
+	return tvAsk{do: "sound"}, true
+}
 
 // tvAsked reads a request that names the TV, an app or a video.
 func tvAsked(text string) (tvAsk, bool) {
@@ -284,6 +326,8 @@ func (s screen) describe() string {
 		return "The TV is off."
 	case s.App == "":
 		return "The TV is on, on its home screen."
+	case s.Showing == lyricsShown:
+		return "The TV is showing the lyrics in Spotify."
 	case s.Showing != "" && s.Paused:
 		return "The TV is paused on " + s.Showing + ", on " + s.App + "."
 	case s.Showing != "":
@@ -294,8 +338,8 @@ func (s screen) describe() string {
 
 const (
 	queryStyle = "\n\n(They want to watch something on YouTube. Work out from the earlier conversation what they mean, and reply only with QUERY: and the best few words to search YouTube for, such as QUERY: how to make carbonara.)"
-	tvStyle    = "\n\n(You can also control the TV: %s Only if they ask for something on the TV, or hint that they want it changed, reply with TV: and one of these and nothing else: ON, OFF, OPEN and an app such as Netflix, YOUTUBE and what to search for, PAUSE, PLAY, LOUDER, QUIETER or HOME. Such as TV: YOUTUBE relaxing fireplace. " +
-		"You can't choose a show inside Netflix or another app. A question is only a question, so answer it and leave the TV alone. Never say that you changed the TV.)"
+	tvStyle    = "\n\n(You can also control the TV: %s Only if they ask for something on the TV, or hint that they want it changed, reply with TV: and one of these and nothing else: ON, OFF, LYRICS for the words of the song that is playing, OPEN and an app such as Netflix, YOUTUBE and what to search for, PAUSE, PLAY, LOUDER, QUIETER or HOME. Such as TV: YOUTUBE relaxing fireplace. " +
+		"You can't choose a show inside Netflix or another app, or move the music's sound to the TV or to other speakers, so say so if they ask. A question is only a question, so answer it and leave the TV alone. Never say that you changed the TV or that it shows something, because only TV: does that.)"
 )
 
 func (p *panel) tvStyle() string {
@@ -316,7 +360,7 @@ func (p *panel) doTV(ctx context.Context, x *exchange, text string, a tvAsk) (st
 		p.hub.log("good", "%s", log)
 		return said, nil
 	}
-	if !now.On && !slices.Contains([]string{"on", "open", "youtube", "later"}, a.do) {
+	if !now.On && !slices.Contains([]string{"on", "open", "youtube", "lyrics", "sound", "later"}, a.do) {
 		if a.do == "off" {
 			return "The TV is already off.", nil
 		}
@@ -376,6 +420,27 @@ func (p *panel) doTV(ctx context.Context, x *exchange, text string, a tvAsk) (st
 			}
 		}
 		return done(p.tv.youtube(ctx, v), said, "Opened YouTube on the TV")
+	case "sound":
+		if p.player == nil || !p.player.now().On {
+			return "I can't play my sound through the TV yet, only here.", nil
+		}
+		return "I can't move the sound to the TV yet, so it's still playing here. I can show the lyrics there if you like.", nil
+	case "lyrics":
+		if p.player == nil || p.player.now().Title == "" {
+			return "Nothing is playing. Ask for a song first, then for its lyrics.", nil
+		}
+		if now.Showing == lyricsShown {
+			return "The lyrics are already on the TV.", nil
+		}
+		opened, err := p.tv.lyrics(ctx)
+		last := p.lastMedia // "Pause" is still for the music.
+		said := "Opening the lyrics on the TV."
+		if !opened {
+			said = "Spotify is open on the TV. I don't know the way to the lyrics on it yet, so pick them with the remote."
+		}
+		said, err = done(err, said, "Opened Spotify's lyrics on the TV")
+		p.lastMedia = last
+		return said, err
 	case "volume":
 		return done(p.tv.setVolume(ctx, a.level), fmt.Sprintf("TV volume %d%%.", a.level), "Changed the TV's volume")
 	case "louder", "quieter":
@@ -416,7 +481,7 @@ func (p *panel) tvOrder(ctx context.Context, x *exchange, order string) (string,
 		a.app, fine = appNamed(split(rest).keys())
 	case "youtube":
 		a.query, fine = rest, rest != "" && len(rest) <= 200
-	case "on", "play", "louder", "quieter", "home":
+	case "on", "play", "louder", "quieter", "home", "lyrics":
 	default:
 		fine = false
 	}
@@ -480,7 +545,7 @@ var videoID = regexp.MustCompile(`^[A-Za-z0-9_-]{6,20}$`)
 
 func (p *panel) changeTV(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
-		Do     string `json:"do"` // on, off, open, youtube, play, pause, home, mute, unmute or volume
+		Do     string `json:"do"` // on, off, open, youtube, lyrics, play, pause, home, mute, unmute or volume
 		Text   string `json:"text"`
 		Volume int    `json:"volume"`
 	}
@@ -493,7 +558,7 @@ func (p *panel) changeTV(w http.ResponseWriter, r *http.Request, _ *session) {
 	}
 	text := printable(strings.TrimSpace(body.Text))
 	a := tvAsk{do: body.Do, query: text, level: body.Volume}
-	good := slices.Contains([]string{"on", "off", "play", "pause", "home", "mute", "unmute"}, body.Do)
+	good := slices.Contains([]string{"on", "off", "play", "pause", "home", "mute", "unmute", "lyrics"}, body.Do)
 	switch body.Do {
 	case "open":
 		a.app, good = appNamed(split(text).keys())

@@ -192,3 +192,20 @@ func TestMusicPage(t *testing.T) {
 	}
 	none.want(409, "POST", "/api/music", `{"do":"pause"}`)
 }
+
+func TestLightsAndMusic(t *testing.T) {
+	p := virtualPanel()
+	for text, want := range map[string]string{
+		"Dim the lights and put on something relaxing.": "Dim the lights|put on something relaxing",
+		"Turn off the lights and place in jazz.":        "Turn off the lights|place in jazz",
+		"Put on something calm and turn off the lights": "Put on something calm|turn off the lights",
+		"Dim the lights and make them blue":             "|",
+		"Turn off the lights and lock the door":         "|",
+		"Should I dim the lights and play jazz?":        "|",
+	} {
+		one, two, _ := p.musicAnd(text)
+		if got := one + "|" + two; got != want {
+			t.Errorf("%q = %q, want %q", text, got, want)
+		}
+	}
+}

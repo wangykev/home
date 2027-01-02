@@ -26,7 +26,7 @@ const (
 		"Only if they want a light or device changed, hint at it, or ask about a device's current state, reply with DO: and a short plain command that names the device or room, such as DO: turn off the bedroom lights. " +
 		"Use one DO: per command, four at most, and nothing else in the reply. Use the earlier conversation to work out words like it. " +
 		"If you can't tell which device they mean, or it is already how they want it, say so in words without any DO:. " +
-		"You can't open doors or let anyone in, so say that if they ask, and don't do something else instead. " +
+		cantDoors +
 		"You can only change devices right away. If they want it later or on a schedule, say you can't do that yet, and don't set a timer instead. " +
 		"Too bright means dim or turn off a light that is on, and never turn one on. Never say you did something.)"
 	// Used when a DO: reply wasn't a clean command. Nothing has been done yet.

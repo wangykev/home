@@ -22,6 +22,7 @@ func demoPanel() (*panel, func(), error) {
 	if real := geminiFromEnv(); real != nil {
 		c.respond, c.realChat = real, true
 		c.lookups = liveFromEnv()
+		c.hears = earsForVoice()
 	}
 	p := newPanel(c)
 	p.home.refresh(context.Background())

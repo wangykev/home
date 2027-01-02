@@ -66,7 +66,7 @@ func TestSpokenQuestions(t *testing.T) {
 		t.Helper()
 		turns++
 		id := fmt.Sprintf("%032x", turns)
-		c.WriteJSON(chatEvent{"ask", id, reason, text})
+		c.WriteJSON(chatEvent{Type: "ask", ID: id, Reason: reason, Text: text})
 		var done struct {
 			Type, Answer string
 			Speech       bool
@@ -146,13 +146,13 @@ func TestSpokenQuestionStopsWithVoice(t *testing.T) {
 	}})
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
-	if _, _, err := p.askAloud(ctx, "Why?", false); !errors.Is(err, context.Canceled) {
+	if _, _, err := p.askAloud(ctx, spokenAsk{text: "Why?"}); !errors.Is(err, context.Canceled) {
 		t.Error(err)
 	}
 	if n, _, _ := p.chat.memory(); n != 0 || len(p.chat.turn) != 0 {
 		t.Error("kept an abandoned question or its turn")
 	}
-	if _, _, err := p.askAloud(context.Background(), " ", false); !errors.Is(err, invalidVoice) {
+	if _, _, err := p.askAloud(context.Background(), spokenAsk{text: " "}); !errors.Is(err, invalidVoice) {
 		t.Error("accepted silence")
 	}
 }
@@ -202,7 +202,7 @@ func TestTimerRingsOnVoice(t *testing.T) {
 		if m := next(c); m["type"] != "ringing" || m["on"] != true {
 			t.Fatal("no ring", m)
 		}
-		c.WriteJSON(chatEvent{"ask", fmt.Sprintf("%032x", i+1), "wake_word", said})
+		c.WriteJSON(chatEvent{Type: "ask", ID: fmt.Sprintf("%032x", i+1), Reason: "wake_word", Text: said})
 		if m := next(c); m["type"] != "ringing" || m["on"] != false {
 			t.Fatalf("%q didn't stop it: %v", said, m)
 		}
@@ -221,7 +221,7 @@ func TestTimerRingsOnVoice(t *testing.T) {
 	c, _ = join("text")
 	defer c.Close()
 	time.Sleep(2 * ringCheck)
-	c.WriteJSON(chatEvent{"ask", fmt.Sprintf("%032x", 9), "wake_word", "stop"})
+	c.WriteJSON(chatEvent{Type: "ask", ID: fmt.Sprintf("%032x", 9), Reason: "wake_word", Text: "stop"})
 	if m := next(c); m["type"] != "done" {
 		t.Error("told an older Voice", m)
 	}
@@ -229,6 +229,40 @@ func TestTimerRingsOnVoice(t *testing.T) {
 		c.Close()
 		if c, got = join(bad...); got != nil {
 			t.Error("accepted", bad)
+		}
+	}
+}
+
+func TestPausedWordsAreJudged(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, first, _ := c.ReadMessage()
+		p := newPanel(panelConfig{})
+		serveText(c, first, nil, listener{words: p.pauseWords, reset: func() {}, watch: func(string, bool) {}})
+	}))
+	defer server.Close()
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.WriteJSON(map[string]any{"type": "hello", "version": 1, "capabilities": []string{"text"}, "muted": false, "available": true})
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var got struct {
+		Type       string
+		Wait, Ends int
+	}
+	if err := c.ReadJSON(&got); err != nil || got.Type != "ready" {
+		t.Fatal(got, err)
+	}
+	for text, want := range map[string][2]int{"Set a timer for": {waitShort, 0}, "Turn on the kitchen lights.": {0, endsCommand}, "Tell me a joke": {0, 0}} {
+		c.WriteJSON(chatEvent{Type: "words", ID: strings.Repeat("a", 32), Text: text})
+		if err := c.ReadJSON(&got); err != nil || got.Type != "words" || got.Wait != want[0] || got.Ends != want[1] {
+			t.Errorf("%q = %+v, %v", text, got, err)
 		}
 	}
 }

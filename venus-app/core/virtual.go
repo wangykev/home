@@ -51,6 +51,9 @@ type virtualHome struct {
 	*demoHome
 	sensor sync.Mutex
 	front  door
+	lobby  entries // Residents who were let in downstairs.
+
+	downstairs frontEntry // Guests, and the building's door.
 }
 
 func newVirtualHome() *virtualHome {
@@ -168,7 +171,7 @@ func numbered(w words, level int) {
 // sound instead of 30 when the sentence fits. That halves the wait.
 func quickWhisper(pcm []byte) []string {
 	flags := []string{"-t", strconv.Itoa(min(max(runtime.NumCPU()/2, 1), 8))}
-	if len(pcm) < 14*16000*2 {
+	if len(pcm) < shortSpeech {
 		flags = append(flags, "-ac", "768")
 	}
 	return flags
@@ -371,6 +374,10 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
+	prepare(p.voiceNow())
+	if p.early != nil {
+		p.early()
+	}
 	text, err := p.ears(ctx, pcm)
 	if r.Context().Err() != nil {
 		return
@@ -384,24 +391,36 @@ func (p *panel) hear(w http.ResponseWriter, r *http.Request, _ *session) {
 		fail(w, http.StatusBadGateway, explain(err))
 		return
 	}
+	text = heard(text)
+	if _, named := forMommy(text); named {
+		prepare(p.voiceNamed(mommy))
+	}
+	wait, ends := p.pauseWords(text)
+	send(w, http.StatusOK, map[string]any{"text": text, "wait": wait, "ends": ends})
+}
+
+// pauseWords is how much silence these words deserve, in ms: wait if they need
+// more after them, and ends if they don't. The page and Voice both use it.
+func (p *panel) pauseWords(text string) (wait, ends int) {
 	p.chat.mu.Lock()
 	last := p.chat.lastText
 	p.chat.mu.Unlock()
-	text = heard(text)
-	send(w, http.StatusOK, map[string]any{"text": text, "wait": replies(last, text)})
+	wait = replies(last, text)
+	return wait, whole(text, wait)
 }
 
 // sayAloud streams one reply as 16 kHz mono S16_LE.
 func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
-		Text string `json:"text"`
+		Text  string `json:"text"`
+		Voice string `json:"voice"`
 	}
 	if !receive(w, r, &body) {
 		return
 	}
-	text := printable(body.Text)
+	text, mouth := printable(body.Text), p.voiceNamed(body.Voice)
 	switch {
-	case p.mouth == nil:
+	case mouth == nil:
 		fail(w, http.StatusConflict, "Venus has no voice of its own yet.")
 		return
 	case text == "" || len(text) > 2800:
@@ -412,15 +431,19 @@ func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 	defer cancel()
 	conn := http.NewResponseController(w)
 	conn.SetWriteDeadline(time.Now().Add(65 * time.Second))
-	audio, err := p.mouth.Synthesize(ctx, text)
+	audio, err := mouth.Synthesize(ctx, text)
 	if err == nil {
 		defer audio.Close()
 	}
 	started := false
-	batch := make([]byte, 3200)
+	batch := make([]byte, speechBatch)
 	for total := 0; err == nil && total < maxSpeech; {
 		var n int
-		n, err = io.ReadFull(audio, batch)
+		size := speechBatch
+		if total < speechBatch {
+			size = firstBatch
+		}
+		n, err = io.ReadFull(audio, batch[:size])
 		n -= n % 2
 		total += n
 		if n == 0 {
@@ -451,9 +474,19 @@ func (p *panel) sayAloud(w http.ResponseWriter, r *http.Request, _ *session) {
 
 func (p *panel) moveDoor(w http.ResponseWriter, r *http.Request, _ *session) {
 	var body struct {
-		Open bool `json:"open"`
+		Open bool   `json:"open"`
+		In   string `json:"in"` // Who pretends to be let in downstairs, instead.
 	}
 	if !receive(w, r, &body) {
+		return
+	}
+	if body.In != "" {
+		if !p.room.letIn(body.In) {
+			fail(w, http.StatusBadRequest, "The lobby door doesn't know them.")
+			return
+		}
+		p.hub.log("info", "%s was let in downstairs", body.In)
+		send(w, http.StatusOK, p.room.door())
 		return
 	}
 	if p.room.setDoor(body.Open) {
@@ -472,9 +505,13 @@ func (p *panel) mountRoom(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("POST /api/hear", p.guard(p.hear))
+	mux.HandleFunc("POST /api/wake", p.guard(p.wake))
 	mux.HandleFunc("POST /api/turn", p.guard(p.turnEnd))
+	mux.HandleFunc("GET /api/listen", p.guard(p.listenTo))
+	mux.HandleFunc("POST /api/more", p.guard(p.more))
 	mux.HandleFunc("POST /api/say", p.guard(p.sayAloud))
 	mux.HandleFunc("POST /api/door", p.guard(p.moveDoor))
+	mux.HandleFunc("POST /api/entry", p.guard(p.changeEntry))
 }
 
 // useKeyFiles fills in the key files' usual places, so virtual mode starts with
@@ -484,7 +521,9 @@ func useKeyFiles(folder string) {
 		"VENUS_GEMINI_KEY_FILE":            "gemini.key",
 		"VENUS_GEMINI_BACKUP_KEY_FILE":     "gemini2.key",
 		"VENUS_SEARCH_KEY_FILE":            "gemini-search.key",
+		"VENUS_DEEPGRAM_KEY_FILE":          "deepgram.key",
 		"VENUS_ELEVENLABS_KEY_FILE":        "elevenlabs.key",
+		"VENUS_FISH_KEY_FILE":              "fish.key",
 		"VENUS_SOLOIST_KEY_FILE":           "soloist.key",
 		"VENUS_YOUTUBE_KEY_FILE":           "youtube.key",
 		"VENUS_SPOTIFY_ID_FILE":            "spotify.id",
@@ -501,15 +540,18 @@ func useKeyFiles(folder string) {
 	}
 }
 
-// virtualVoice prefers the free voice, so trying things out costs no credits.
+// virtualVoice sounds like the real Venus. VENUS_SPEECH=local costs no credits.
+// local means that answers stay on this computer.
 func virtualVoice(folder, choice string, paid speechSynthesizer) (voice speechSynthesizer, local bool) {
-	if v := localSpeech(folder); v != nil && choice != "elevenlabs" {
-		return v, true
-	}
-	return paid, false
+	voice = pickVoice(choice, "both", paid, localSpeech(folder))
+	_, local = voice.(*pocketSpeech)
+	return voice, local
 }
 
 func virtualPanel() *panel {
+	if self, err := os.FindProcess(os.Getpid()); err == nil {
+		fullSpeed(self) // Without a window, it otherwise hears everything late at times.
+	}
 	keyFolder := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		keyFolder = filepath.Join(home, ".venus")
@@ -517,7 +559,7 @@ func virtualPanel() *panel {
 	}
 	room := newVirtualHome()
 	c := panelConfig{dataDir: os.Getenv("VENUS_DATA_DIR"), wall: &demoWall{}, home: room, room: room, player: newPretendPlayer(), tv: newPretendTV(),
-		respond: geminiFromEnv(), lookups: liveFromEnv()}
+		respond: geminiFromEnv(), lookups: liveFromEnv(), lobby: lobbyFromEnv()}
 	spotify := spotifyFromEnv(filepath.Join("..", "build", "spotify"), filepath.Join(keyFolder, "soloist"))
 	if spotify != nil {
 		c.player = spotify
@@ -528,14 +570,20 @@ func virtualPanel() *panel {
 	}
 	c.videos = youtubeFinder(youtubeSearchURL, keyFromEnv("VENUS_YOUTUBE_KEY_FILE"))
 	c.mouth, c.mouthLocal = virtualVoice(filepath.Join("..", "build", "speech"), os.Getenv("VENUS_SPEECH"), speechFromEnv())
-	if v, ok := c.mouth.(*pocketSpeech); ok {
-		go v.warm()
-	}
+	warmUp(c.mouth)
+	c.mommy = mommyFromEnv(c.mouth)
 	if j := smartTurn(".."); j != nil {
 		c.turns = func(_ context.Context, pcm []byte) (float64, error) { return j.score(pcm) }
 		go j.warm()
 	} else {
 		log.Print("Smart Turn isn't set up, so a short silence ends each sentence. Run voice/get-turn.sh to let people pause.")
+	}
+	if j := voiceEar(".."); j != nil {
+		c.voices = j
+		go j.listener()(make([]byte, frameBytes)) // Starts it.
+	}
+	if c.respond != nil {
+		c.early = openEarly(geminiHost)
 	}
 	model := os.Getenv("VENUS_WHISPER_MODEL")
 	if model == "" {
@@ -544,10 +592,23 @@ func virtualPanel() *panel {
 	keys := geminiKeys()
 	if c.ears = whisperWith(model, quickWhisper); c.ears != nil {
 		c.earsLocal = true
+		if s := whisperNearby(model); s != nil {
+			c.ears, c.earsServer = s.or(c.ears), s
+			go s.wake()
+		}
 	} else if len(keys) > 0 {
 		c.ears = geminiEars(keys...)
 		log.Print("Whisper isn't installed, so recordings go to Gemini and use up its daily limit. The README has the steps.")
 	}
+	var whisper transcriber
+	if c.earsLocal {
+		whisper = c.ears
+	}
+	choice := os.Getenv("VENUS_EARS")
+	if choice == "" {
+		choice = "google" // By far the best in noise. Without its key, Whisper listens after each pause.
+	}
+	c.hears = liveEarsFromEnv(choice, keys, keyFromEnv("VENUS_DEEPGRAM_KEY_FILE"), whisper)
 	if len(keys) == 0 {
 		log.Print("No Gemini key, so only device and board commands work. Put one in ~/.venus/gemini.key.")
 	}

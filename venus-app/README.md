@@ -51,11 +51,15 @@ cd core
 go run . --virtual
 ```
 
-Open <http://127.0.0.1:18100/> in Chrome or Edge and press **Start talking**.
-Every sentence is a request until you press **Stop listening**, without
-“Hey Venus”. You can stop to think in the middle of one.
-Venus doesn't listen while it thinks or talks. Press Esc to skip
-an answer.
+Open <http://127.0.0.1:18100/> in Chrome or Edge and press **Space** or the
+**Hey Venus** button, which stand for the wake word. When the ring turns blue, talk within 5
+seconds. You can stop to think in the middle, or add something within about 3 seconds of your
+last word. Press Space again for the next request.
+Venus doesn't listen while it talks. Press Esc to skip an answer.
+
+To run it on the Pi, with the ReSpeaker instead of the browser's microphone and speaker, follow
+[the virtual home on the Pi](docs/hardware-tests.md#the-virtual-home-on-the-pi). There each request
+starts the same way, or with the real “Hey Venus”. This hasn't been tried on a Pi yet.
 
 - [Which words use the board](#split-flap-board) is the same as at home.
 - Lights that can change color take white, red, orange, yellow, green, blue,
@@ -63,6 +67,8 @@ an answer.
   Other colors become the nearest of these. The page can pick any color.
 - Clicking a light or the door is like using the switch or moving the door.
   Venus can say whether the door is open, but a sensor can't open it.
+- “Unlock the front door”, “let Alex in tonight” and “let everyone in for 4 hours” control
+  a pretend [front door](#front-door). Type a name on the page to see who gets in.
 - “Play Yellow by Coldplay”, “pause”, “next song”, “turn it up” and “what song is
   this?” control the music. It stops only when someone asks for that, so other
   questions leave it on, and it gets quieter while you or Venus talk. Without
@@ -89,26 +95,66 @@ an answer.
 - “Remind me at 9:30 to call mom”, “remind me in 20 minutes” and “wake me up at 7” set
   [reminders and alarms](#reminders-and-plans). “Show the weather at 10” and “turn off
   the lights at 11” wait for their time.
-- Whisper turns speech into text on this computer. It needs `whisper-cli` on
-  the PATH (`scoop install whisper-cpp` on Windows, `brew install whisper-cpp`
-  on a Mac). `VENUS_WHISPER_MODEL` picks another model. Without Whisper,
-  recordings go to Gemini and each one uses a request from its daily limit.
+- With a Gemini key, Gemini's live transcription hears the words while you talk,
+  which works far better in noise. [It's also faster](docs/latency.md#the-virtual-home-gemini-listens)
+  than Whisper. [The Pi](#update-voice-from-a-release) listens the same way.
+  `VENUS_EARS=deepgram` uses Deepgram's Flux, with
+  `deepgram.key` in `~/.venus`. From when somebody starts talking until Venus has answered,
+  the sound goes to that service. Google's free tier may use it to improve its products.
+  Venus decides itself when you have finished, as below, and uses
+  [Silero](voice/turn/README.md) to hear you over a fan, music or a TV. If the service
+  fails, Whisper takes over. `VENUS_EARS=whisper` uses Whisper alone, so no sound is sent.
+- Whisper turns speech into text on this computer, as the backup or without a Gemini key.
+  It needs `whisper-cli` on the PATH (`scoop install whisper-cpp` on Windows,
+  `brew install whisper-cpp` on a Mac). `VENUS_WHISPER_MODEL` picks another model.
+- You can correct yourself: “set a timer for ten, no, fifteen minutes”. A changed number
+  is put right at once. Gemini works out the rest.
 - Keys come from `gemini.key`, `gemini2.key`, `gemini-search.key`, `elevenlabs.key` and
   `elevenlabs2.key` in `~/.venus`, unless the variables below are set. Setting
   one to nothing turns it off. Without Gemini, only device and simple board commands work.
 - [Smart Turn](voice/turn/README.md) hears whether a sentence sounds finished.
-  Then 0.4 seconds of silence ends it, otherwise 2 to 3 seconds. Words that need
-  more after them, such as “set a timer for”, also make Venus wait. Talking again
+  Then 0.45 seconds of silence ends it, otherwise 2 seconds. Words that need
+  more after them, such as “set a timer for”, get up to 4 seconds. With live listening,
+  “what's a good recipe” and the like wait 1.6 seconds, because a detail often follows. A command that is
+  already complete, such as “turn on the kitchen lights”, needs only 0.8 seconds however
+  it sounded, and a complete question 1.2 if it might be over. Talking again
   before then carries on the same sentence. It needs Python 3.11 or newer.
   Without it, 0.8 seconds of silence ends most sentences.
-- Answers are spoken by [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
+- Venus answers as soon as it can, and you can add to your request for 3 seconds after your
+  last word, or 6 if you sounded far from finished: “turn on the lights… and turn on the TV”.
+  It finishes a short answer and then answers only what you added. With more than about
+  3 seconds left, it stops and answers all of it again, but a command is just done meanwhile
+  and confirmed afterwards. “Set a timer for 5 minutes… and 30 seconds” becomes one timer.
+  After that it doesn't listen until it has finished talking. What is heard over its voice has
+  to be about as loud as your request, not its own words, and either a clear command or sound
+  added, like “and…”. If in doubt, it is ignored. The Pi does the same after “Hey Venus”.
+- Core tells the time and date here itself, so “What time is it?” and “What's the date?” are
+  answered at once. Gemini does other places, such as “What time is it in Tokyo?”.
+- When an answer needs the web or the news, it says so first, such as “Let me look that up”,
+  because that takes a few seconds.
+- One sentence can hold several requests, such as “volume down, and remind me to call the
+  dentist tomorrow”. Fixed words split the plain ones at once, and Gemini the rest.
+  “Turn everything off” is for the lights, the TV and the music, and can have exceptions.
+  “Turn the volume down for 5 minutes” puts it back later, unless it was changed again.
+- “Turn off the lights when the timer is done” waits for that. It works for timers, the
+  door, the end of a song, the music stopping and the TV, and for “tell me when the door opens”.
+  It is listed with the reminders, and forgotten after a day.
+- To test both, open the page with `/?turns` at the end. It shows each decision and doesn't
+  answer. **Play** lets you hear what it heard. **Save results** downloads them with your
+  recordings. Keep that file out of Git.
+- With an ElevenLabs key, Jessica speaks, which uses credits, and the voice below is
+  [her backup](#spoken-answers). `VENUS_SPEECH=local` uses only that one, and
+  `VENUS_SPEECH=elevenlabs` only Jessica.
+- The other voice is [Pocket TTS](https://github.com/kyutai-labs/pocket-tts),
   a free AI voice that runs on this computer. `VENUS_LOCAL_VOICE` picks another
   of its voices, such as `jane`, `mary`, `anna`, `michael` or `george`, which is
-  downloaded the first time. `VENUS_SPEECH=elevenlabs` uses ElevenLabs instead.
+  downloaded the first time.
   With neither, the browser's own voice reads answers. The model and voices are
   by Kyutai, licensed CC BY 4.0. Voices from other sets can have other licenses.
-- The room resets when Core stops. Welcoming guests at the door is a Home
-  Assistant automation, so it doesn't run here.
+- Guests are welcomed on the board, as at home. Type a name under **Front door** and let
+  them in, then press **Open the door** within 10 minutes. It shows `WELCOME ALEX` for 2
+  minutes, and anyone who comes in while the door is open joins it. Welcomes are shown once.
+- The room resets when Core stops.
 
 ## Web panel
 
@@ -149,7 +195,7 @@ behind a message on the board.
 | `VENUS_HOME_URL` | Home Assistant's address, such as `http://127.0.0.1:8123` |
 | `VENUS_HOME_TOKEN_FILE` | File with a Home Assistant access key. Without both, the board and devices are off |
 | `VENUS_VOICE_TOKEN` | 64 lowercase hex characters, the same for Voice. Without it, Voice can't connect |
-| `VENUS_ELEVENLABS_KEY_FILE` | File with the ElevenLabs key for [spoken answers](#spoken-answers). Without it, answers are text only. `VENUS_ELEVENLABS_BACKUP_KEY_FILE` and `VENUS_ELEVENLABS_VOICE` work here too |
+| `VENUS_ELEVENLABS_KEY_FILE` | File with the ElevenLabs key for [spoken answers](#spoken-answers). Without it, answers are text only. `VENUS_ELEVENLABS_BACKUP_KEY_FILE`, `VENUS_ELEVENLABS_VOICE` and `VENUS_ELEVENLABS_SPEED` work here too |
 | `VENUS_VOICE_CONFIG_DIR` | Folder with `voice.example.yaml`. Core needs write access. Without it, Settings is off |
 | `VENUS_DATA_DIR` | Folder where Core keeps the [home bar](#home-bar) and the conversation. Defaults to the one systemd provides |
 | `VENUS_WEB_PASSWORD_FILE` | File with the panel password, 8 characters or more |
@@ -236,8 +282,8 @@ Core has a data folder. A timer that ends meanwhile rings when Core is back. `gu
 
 - “Remind me at 9:30 to call mom”, “in 20 minutes remind me to check the rice”, “set an
   alarm for 7 AM”, “remind me every weekday at 8 to stretch”. When one comes up, the
-  page chimes and says it, and the board shows it. On the Pi, Voice chimes and the
-  board shows it, because Voice can't start talking by itself yet.
+  page chimes and says it, and the board shows it. On the Pi, Voice
+  chimes and says it as soon as nobody is talking to Venus, unless more than a minute has passed.
 - “Show the weather at 10”, “turn off the lights at 11 PM” or “at 8 tell me the news”
   do that later, by the same rules as if you asked then. A time can only come first
   or last in these. “Tell me the weather at 10” is still a question.
@@ -251,6 +297,24 @@ Core has a data folder. A timer that ends meanwhile rings when Core is back. `gu
   Core starts. A request more than 10 minutes late isn't carried out, and Venus says so.
 - Reminders are part of what Gemini gets with each question, so it can answer
   “how long until I have to leave?”.
+
+### Apartment door
+
+Set `VENUS_DOOR` to the door sensor's name in Home Assistant, such as `binary_sensor.apartment_door`,
+next to `VENUS_HOME_URL`. Then “is the door open?” and “when the door opens, turn off the lights” work
+at home too. Core asks Home Assistant once a second, and can only read the sensor. While it can't be
+reached, the door counts as unchanged. This hasn't been tried with the real sensor.
+
+### Music on the Pi
+
+Run `bash voice/get-spotify.sh`, set `VENUS_SPOTIFY_DIR` to its `build/spotify` folder, and name the
+three key files in `VENUS_SOLOIST_KEY_FILE`, `VENUS_SPOTIFY_ID_FILE` and `VENUS_SPOTIFY_SECRET_FILE`.
+It also needs `VENUS_DATA_DIR`. Without these, music is off.
+
+Voice and the music have to share the ReSpeaker, which also lets it take both out of what it hears.
+[The test guide](docs/hardware-tests.md#5-music-and-mommy-mode) has the ALSA setting for that, which
+`VENUS_SPOTIFY_OUTPUT` and Voice's `--speaker` both name. This hasn't been tried. The installed
+Core can't play music yet, because systemd keeps it away from sound devices.
 
 ### Home bar
 
@@ -302,6 +366,7 @@ disagree about them. Both feeds need no key, but they are unofficial and could
 stop working. Core then searches instead, and those figures may be slightly off. Core never runs
 commands from text it found on the web.
 
+Each story starts with the newsrooms it came from, such as “From NPR and the BBC”.
 A rundown takes the last 30 hours of articles from Google News, BBC, NPR, CBS,
 PBS, ABC, CNBC and ESPN, and Gemini picks and words about five stories. Each
 must name its article, or it's left out. It also covers world, US, business,
@@ -373,11 +438,30 @@ to three plain commands for Home Assistant. So "turn on the bedroom light" works
 without Gemini, and "now turn it off" needs it.
 Gemini is also told every light's name and state, so those go to Google.
 
-Core never passes on commands about doors, locks, party mode or guests, even
+Core never passes on commands about doors, locks, party mode or guests to Home Assistant, even
 when Gemini suggests one. It looks at each device after a command, because Home
 Assistant reports success for a light with no power. It never repeats a command
 by itself. The light switches on the Home tab show every light in Home
 Assistant, exposed or not.
+
+### Front door
+
+The front door is the building's, downstairs. For now Venus controls only the virtual
+home's pretend one, with the [visitor site](../door/visitor/README.md)'s rules. `entry.go` holds all of this.
+
+| You say | Venus |
+| --- | --- |
+| “Unlock the front door”, “let them in” | Unlocks it once, for a few seconds |
+| “Let everyone in for 4 hours”, “turn on party mode”, “keep party mode on for 2 more hours” | Lets in everyone who checks in. 4 hours unless you say, 8 at most. “Tonight” is until 4 AM, 16 hours at most |
+| “Stop letting everyone in”, “is party mode on?” | Ends it, or says until when it is on |
+| “Let Alex and Sam in tonight”, “add Alex to the guest list” | Lets in whoever checks in with that name. 4 hours unless you say, 24 at most, and “tonight” is until 4 AM. If they are already waiting, it unlocks the door |
+| “Take Alex off the guest list”, “clear the guest list”, “who's on the guest list?” | Does that |
+| “Never mind”, right after | Takes back party mode or a change to the guest list |
+
+- **Anyone Venus can hear can do this.** Nothing checks whose voice it is.
+- Only these fixed words open the door. Gemini and text from the web never can.
+- Party mode and guests can be set for later, such as “at 8 PM let everyone in for 3 hours”.
+  Unlocking only happens right away.
 
 ### TV
 
@@ -396,6 +480,15 @@ documentation and passes tests with a stand-in, but hasn't met a real TV yet.
 “Play … on YouTube” shows search results on the TV. To play the first result,
 save a YouTube Data API key in `~/.venus/youtube.key`, or anywhere with
 `VENUS_YOUTUBE_KEY_FILE`. What you search for then goes to Google.
+
+“Show the lyrics on the TV” opens Spotify's own lyrics for the song Venus plays, with
+the same account on both. No link leads to them, so `VENUS_TV_LYRICS` lists the
+remote's buttons from the screen Spotify opens on, such as
+`DPAD_DOWN, WAIT, DPAD_CENTER`. `WAIT` is one second. Other buttons are `DPAD_UP`,
+`DPAD_LEFT`, `DPAD_RIGHT`, `BACK`, `MENU` and `HOME`. Without it, Venus opens Spotify
+and leaves the rest to the remote. An update to Spotify can change the way there.
+“Show it on the TV” does the same while a song plays. Venus can't move the sound to
+the TV yet, and says so.
 
 - Venus opens Netflix and other apps, but can't choose a show in them. Netflix
   ignores play and pause.
@@ -802,15 +895,65 @@ Answers then play in Jessica's voice, and their text goes to ElevenLabs. The
 speaker should be plugged into the ReSpeaker. For another output, add
 `--speaker NAME` to both commands (`aplay -L` lists names). Use
 `--speaker none` for text only. Set `VENUS_ELEVENLABS_VOICE` to another voice
-ID to change voices. Without a key, credit or a working speaker, answers still
-appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
+ID to change voices. Core plays it 11% faster than ElevenLabs makes it, at the same
+pitch. `VENUS_ELEVENLABS_SPEED` changes that, from `1` (its own speed) to `1.5`. Without
+a key, credit or a working speaker, answers still appear as text. The mic is ignored while Venus speaks, so you can't interrupt.
+
+With `--venus`, Jessica speaks and Eve takes over when she can't. Eve is a free voice
+that runs on the Pi. Run `bash voice/get-voice.sh` in the Pi folder once, which downloads about 450 MB, and
+start Core with `VENUS_LOCAL_SPEECH_DIR="$PWD/build/speech"`. She gets the first phrase by
+itself, so she starts sooner, and makes the rest while she talks (`core/pieces.go`). Core
+also uses a slightly shortened copy of her voice, which wastes less time on silence
+(`core/quickvoice.go`). She plays 8% faster than she's made, which `VENUS_LOCAL_SPEED`
+changes, from `1` to `1.5`.
+
+Core connects to ElevenLabs as soon as you stop talking and both voices make every answer.
+If Jessica fails or isn't heard within 0.3 seconds, Eve says all of it, or whichever of them
+is ready first. Jessica is still asked for every answer, so she returns when the Wi-Fi or
+credits do. When ElevenLabs itself says three times in a row that her voice is gone, Core
+stops asking and only Eve speaks until Core restarts. Core's log says when Eve answered
+(`core/backup.go`).
+`VENUS_SPEECH=local` uses only Eve, so answers stay on the Pi, and `VENUS_SPEECH=elevenlabs`
+uses only Jessica.
+
+ElevenLabs' docs say its default voices, including Jessica, expire on December 31, 2026.
+She still worked on January 1, 2027. When she stops, Eve takes over by herself.
+Free accounts can't use the Infinity voices that replace them through the API.
+
+#### Mommy mode
+
+A second voice, for fun. It changes how Venus sounds, not what it can do.
+
+- **"Mommy mode on"** uses it for everything until **"mommy mode off"** or a restart.
+  **"Turn on mommy mode for 10 minutes"** ends by itself.
+- **"Hey Venus, mommy, what's the weather?"** uses it for one answer. So does ending with "in mommy voice".
+- **"When Derek comes home, welcome him and call him a good boy in mommy voice"** waits until
+  Derek is let in at the lobby door, by NFC tag, phone button or his phone arriving. The next time
+  the apartment door opens within 10 minutes is then taken to be him, and Gemini words the greeting.
+  Somebody leaving in between would be taken for him. Opening the lobby from the Home app gives no
+  name, so it doesn't count. This works for Kevin, Derek, Jace and Jaehyun. For anybody else, the
+  next time the door opens counts.
+
+In the virtual home, **Let in downstairs** by the door pretends to be the lobby. To use the real
+one, set `VENUS_DOOR_URL` to the ESP32's address, such as `http://10.0.0.50`. Core only reads its log
+page, and only while something waits for a resident. This hasn't been tried with the real ESP32. It also needs a
+[sensor on the apartment door](#apartment-door). The web page and the Pi's speaker both say the greeting.
+
+It needs a free [Fish Audio](https://fish.audio) key in `~/.venus/fish.key` for the virtual home, or
+in the file `VENUS_FISH_KEY_FILE` names on the Pi. The text of these answers goes to Fish. Eve says an answer if
+Fish fails or isn't heard within 0.9 seconds. Without Eve, the usual voice does, if Fish fails.
+
+Venus uses Fish's older free model, `s2.1-pro-free`, which starts in about 0.3 seconds. The newer
+free one took 35 to 52. Fish calls the older one deprecated, gives no end date, and doesn't
+say where its "fair use" ends. The voice was uploaded by a user, so it could be removed.
+`core/mommy.go` has the voice and its style.
 
 #### Ask the running Core
 
 `chat.sh` can only talk. With `--venus`, Voice sends what it heard to a running
 Core instead, which treats it like a typed question. The board, lights, timers,
-recipes, live answers and the shared conversation all work, and the page shows
-the question. This has not been tried on the Pi yet.
+recipes, live answers, [reminders](#reminders-and-plans) and the shared conversation all work, and
+the page shows the question. This has not been tried on the Pi yet.
 
 In the same Pi folder, start Core in one terminal with the
 [panel's variables](#web-panel) you want. Save the Gemini key in
@@ -899,6 +1042,27 @@ Voice already works. It copies the Whisper build, the wake model and your settin
 python3 voice_update.py --from /path/to/that/folder
 ```
 
+Then set up Smart Turn, which later updates keep:
+
+```sh
+bash ~/venus-voice/current/voice/get-turn.sh
+systemctl --user restart venus-listen
+```
+
+It hears whether you've finished, with the same rules as the [virtual home](#virtual-home).
+0.4 seconds of quiet ends a request that sounds finished, and one that needs more words
+gets up to 3. Without Smart Turn, or if it's slow, 0.7 seconds always ends it.
+
+With a Gemini key, Voice sends the sound of each request to Core while you speak, and
+Core passes it to Gemini's live transcription, as in the virtual home. It starts after
+"Hey Venus" or when somebody talks in the follow-up window. It goes on for 3 seconds after
+the last word, or 6 if the request sounded far from finished, in case you
+[add something](#virtual-home), and a little longer while somebody does.
+**Google's free tier may use that sound to improve its products.** To keep it on the Pi,
+set `VENUS_EARS=whisper` for Core. Whisper also takes over when Gemini can't listen. It
+reads each pause early, and starts over if you go on.
+[How long each step takes](docs/latency.md) is measured.
+
 After that, update Core, then run
 
 ```sh
@@ -942,7 +1106,7 @@ use the printed `cd` command, then run
 3. Wait for `IDLE`. Ordinary speech should now be ignored until “Hey Venus”.
 
 Use `--follow-up-seconds 12` to extend the window, or leave it out to disable it.
-Add `--silence-ms 500` for shorter pauses or `--ring` for LED feedback.
+Add `--silence-ms 500` for a fixed pause without Smart Turn, or `--ring` for LED feedback.
 The mic stays open for the timed run. Ctrl+C stops it early. Only completed
 turns go to local Whisper. Audio stays in RAM and transcripts appear in
 the terminal. There are no spoken replies, Core calls or device commands.
@@ -951,7 +1115,7 @@ the terminal. There are no spoken replies, Core calls or device commands.
 
 Compares today's silence timer with a faster detector, and Google live
 transcription with Whisper, using your voice and the ReSpeaker. Follow the
-[hardware tests](docs/hardware-tests.md#5-pauses-and-transcription). Live Voice doesn't use either yet.
+[hardware tests](docs/hardware-tests.md#6-pauses-and-transcription). Live Voice doesn't use either yet.
 
 ## M6.1f · Pi speech detection and Whisper
 

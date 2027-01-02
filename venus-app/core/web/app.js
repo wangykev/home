@@ -35,7 +35,8 @@ let preview = null;   // A ring color being edited.
 
 /* ---------- requests ---------- */
 
-// early gets the start of an answer whose rest takes longer.
+// early gets the start of an answer whose rest takes longer, or with wait set,
+// something to say meanwhile.
 async function call(method, path, body, signal, early) {
   let res;
   try {
@@ -57,7 +58,7 @@ async function call(method, path, body, signal, early) {
         text += value;
         for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
           data = JSON.parse(text.slice(0, end));
-          if (data.early) early(data.early);
+          if (data.early || data.wait) early(data.early || data.wait, data.voice, !!data.wait);
         }
       }
       if (!data.exchange && !data.error) data = { error: 'Core stopped before the answer was finished. Try again.' };
@@ -99,6 +100,7 @@ async function boot() {
   $('board-off').hidden = !!app.board;
   $('lights-on').hidden = !app.home;
   $('tab-room').hidden = $('mic-dock').hidden = !app.virtual;
+  startTrial();
   renderMic();
   if (!asking) renderLog();
   if (!draft || first) { draft = null; renderSettings(); }
@@ -196,6 +198,8 @@ async function catchUp() {
 /* ---------- timers ---------- */
 
 let skew = 0;          // How far this device's clock is from Core's.
+// The Pi's microphone and speaker are in use, so this page stays quiet.
+const onPi = () => !!app?.virtual && !!status && status.voice.state !== 'offline' && !mic.on;
 let rang = new Set();  // Timers already announced here.
 let sound = null;
 
@@ -247,7 +251,7 @@ function renderTimers() {
     rang.add(t.id);
     const text = `${/timer$/.test(t.name) ? 'Your ' + t.name : 'The timer for ' + t.name} is done.`;
     $('ringing').textContent = text;
-    if ($('speak').checked || mic.on) say(text, true);
+    if (!onPi() && ($('speak').checked || mic.on)) say(text, true);
   }
 }
 const planName = p => p.text || (p.alarm ? 'Alarm' : 'Reminder');
@@ -268,7 +272,7 @@ function announcePlans() {
     rang.add('p' + p.id);
     if (ago(p) > 30000) continue;
     $('ringing').textContent = p.say;
-    if ($('speak').checked || mic.on || !p.do) say(p.say, true);
+    if (!onPi() && ($('speak').checked || mic.on || !p.do)) say(p.say, true, null, p.voice);
   }
   return (status.plans || []).some(p => p.done && ago(p) < p.ring * 1000);
 }
@@ -278,7 +282,7 @@ setInterval(() => {
   if (!status || app?.lock) return;
   renderTimers();
   const reminds = announcePlans();
-  if (reminds || status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000)) { if (beat++ % 4 === 0) chime(); } else beat = 0;
+  if (reminds || status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000)) { if (beat++ % 4 === 0 && !onPi() && !['listening', 'capturing'].includes(mic.state)) chime(); } else beat = 0;
 }, 1000);
 
 function apply(next) {
@@ -286,9 +290,11 @@ function apply(next) {
   skew = new Date(next.now) - Date.now();
   renderTimers();
   renderDoor();
+  renderEntry();
   renderMusic();
   renderTV();
   catchUp();
+  renderMic();
   renderStatus();
   if (next.events.length && next.events[next.events.length - 1].id !== lastEvent) { pollBar(); if (app.virtual) { pollBoard(); pollLights(); } }
   renderEvents();
@@ -321,8 +327,9 @@ function renderStatus() {
   ring.style.setProperty('--dim', (values['ring.breath_min_percent'] || 60) / 100);
   ring.classList.toggle('breathing', lit && (state === 'thinking' || state === 'speaking'));
   const [title, note] = !app.virtual ? STATES[state] || [state, '']
-    : state === 'offline' ? ['Microphone off', 'Press Start talking, or type.']
-      : state === 'follow_up' ? ['Listening', 'Just talk. You don’t need “Hey Venus”.'] : STATES[state] || [state, ''];
+    : state === 'offline' ? ['Microphone off', trial ? 'Press Start talking.' : 'Press Space and talk, or type.']
+      : state === 'idle' ? ['Ready', mic.on ? 'Press Space, then talk.' : 'Press Space, or say “Hey Venus”.']
+      : state === 'follow_up' ? ['Listening', 'Just talk. You don’t need “Hey Venus”.'] : state === 'capturing' && mic.words ? ['Hearing you', mic.words] : STATES[state] || [state, ''];
   const text = preview ? 'Previewing a color' : title;
   if ($('state').textContent !== text) $('state').textContent = text;
   $('state-note').textContent = preview ? `Shown while: ${title.toLowerCase()}` : state === 'offline' && !app.chat ? 'Nothing is connected to Core.' : note;
@@ -446,11 +453,13 @@ function renderMemory() {
     : app.board ? 'Remembers what’s on the board' : app.exchanges.length ? 'Your next question starts fresh' : '';
 }
 
-async function ask(text, spoken) { // spoken answers are read aloud.
+// spoken answers are read aloud. first is what this carries on from. after is for
+// what they added to an answer, which Venus finishes first.
+async function ask(text, spoken, first = '', crowd = false, after = false) {
   const aloud = () => spoken || $('speak').checked;
   text = text.trim();
   if (!text || asking || !canAsk()) return;
-  hush();
+  if (!after) hush();
   asking = new AbortController();
   $('send').hidden = true;
   $('stop').hidden = false;
@@ -473,31 +482,42 @@ async function ask(text, spoken) { // spoken answers are read aloud.
     pending.querySelector('.from')?.remove();
     pending.append(el('div', { className: 'meta' }, b));
   };
-  let told = '';
+  let told = '', begun = false, shown = null, voiced = Promise.resolve();
+  const signal = asking.signal;
+  carry.first = spoken ? text : ''; carry.shown = null;
+  const aloudLater = (words, more, who) => {
+    const voice = spoken && words.trim() && !more && app.virtual && canSpeak(who) ? voiceFor(words, who) : null;
+    voiced = voiced.then(() => !spoken || heldBack(signal)).then(ok => { if (ok && words) say(words, more || after, voice, who); else voice?.stop.abort(); });
+  };
   try {
-    const res = await call('POST', '/api/ask', { text, stream: true }, asking.signal, start => {
-      told = start;
-      answer.className = 'a';
+    const res = await call('POST', '/api/ask', { text, stream: true, spoken: !!spoken, first, crowd, also: after && !first }, signal, (start, who, wait) => {
+      if (!wait) told = start;
+      answer.className = wait ? 'a wait' : 'a';
       answer.textContent = start;
-      pending.append(el('p', { className: 'from', textContent: 'Finding out more…' }));
+      if (!wait) pending.append(el('p', { className: 'from', textContent: 'Finding out more…' }));
       toBottom();
-      showSaid(text, start);
-      if (aloud()) say(start);
+      if (wait) showSaid(text, start, 'note'); else showSaid(text, start);
+      if (aloud()) { aloudLater(start, begun, who); begun = true; }
     });
     app.exchanges.push(res.exchange);
     app.remembered = res.remembered;
     memoryEnds = Date.now() + res.memory_ms;
     // Someone else may have asked something in between.
     if (res.talk === app.talk + 1) app.talk = res.talk;
-    pending.replaceWith(...turn(res.exchange, app.exchanges.length - 1));
+    shown = carry.shown = turn(res.exchange, app.exchanges.length - 1);
+    pending.replaceWith(...shown);
     answered = Date.now() + 2500;
     setTimeout(renderStatus, 2600);
     showSaid(text, res.exchange.to === 'board' ? 'On the board' : res.exchange.answer);
-    if (aloud() && res.exchange.to !== 'board') say(told ? res.exchange.answer.slice(told.length) : res.exchange.answer, !!told);
+    const quiet = !aloud() || res.exchange.to === 'board';
+    aloudLater(quiet ? '' : told ? res.exchange.answer.slice(told.length) : res.exchange.answer, begun, res.exchange.voice);
+    await voiced;
+    if (signal.aborted && carry.next) { app.exchanges.pop(); shown.forEach(n => n.remove()); app.talk = -1; }
   } catch (err) {
-    if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else { again(err.message); if (spoken) say(err.message); }
+    if (carry.next?.first) { pending.remove(); app.talk = -1; } else if (err.name === 'AbortError') { again('Stopped.'); answer.className = 'a wait'; } else { again(err.message); if (spoken) { aloudLater(err.message, begun); await voiced; if (carry.next?.first) pending.remove(); } }
   } finally {
     asking = null;
+    if (!speaking()) carry.first = '';
     $('send').hidden = false;
     $('stop').hidden = true;
     $('clear').disabled = false;
@@ -505,7 +525,7 @@ async function ask(text, spoken) { // spoken answers are read aloud.
     renderStatus();
     renderMemory();
     toBottom();
-    catchUp();
+    if (carry.next) nextPart(); else catchUp();
     if (matchMedia('(hover: hover)').matches && !$('talk').hidden) $('question').focus();
   }
 }
@@ -547,8 +567,8 @@ function localVoice() {
   return all.find(v => v.default) || all[0];
 }
 const hush = () => stopSpeaking();
-function say(text, more) { // more carries on after what is being said.
-  if (app?.virtual) { speakAloud(text, more); return; }
+function say(text, more, made, who) { // more carries on after what is being said. made is its voice, if that was started early.
+  if (app?.virtual) { speakAloud(text, more, made, who); return; }
   const voice = localVoice();
   if (!voice) return;
   if (!more) hush();
@@ -921,7 +941,7 @@ function showTab(name, remember = true) {
   }
   if (remember) history.replaceState(null, '', '#' + name);
   if (name === 'talk') { fit(); toBottom(); }
-  if (name === 'room') { renderBoard(); pollBoard(); renderLights(); pollLights(); renderDoor(); }
+  if (name === 'room') { renderBoard(); pollBoard(); renderLights(); pollLights(); renderDoor(); renderEntry(); }
   if (name === 'home') { renderBoard(); pollBoard(); renderLights(); pollLights(); pollBar(); }
 }
 TABS.forEach(t => {

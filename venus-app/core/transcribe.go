@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ func whisperWith(model string, extra func(pcm []byte) []string) transcriber {
 	if err != nil || statErr != nil || !info.Mode().IsRegular() {
 		return nil // Never advertise recognition if the local installation is missing.
 	}
+	path = behindShim(path)
 	return func(ctx context.Context, pcm []byte) (string, error) {
 		audio := wave(pcm)
 		decode := func(flags ...string) ([]byte, error) {
@@ -61,6 +63,23 @@ func whisperWith(model string, extra func(pcm []byte) []string) transcriber {
 		}
 		return strings.Join(strings.Fields(string(out)), " "), err
 	}
+}
+
+// behindShim finds the program that one of Scoop's launchers starts. fullSpeed
+// and cancelling only reach the process that Core started itself.
+func behindShim(path string) string {
+	text, err := os.ReadFile(strings.TrimSuffix(path, filepath.Ext(path)) + ".shim")
+	if err != nil {
+		return path
+	}
+	for _, line := range strings.Split(string(text), "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok && strings.TrimSpace(name) == "path" {
+			if real := strings.Trim(strings.TrimSpace(value), `"`); fileThere(real) {
+				return real
+			}
+		}
+	}
+	return path
 }
 
 // whisper-cli accepts a WAV stream on stdin. Voice v1 always sends 16 kHz mono S16_LE.
