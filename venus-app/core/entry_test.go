@@ -105,6 +105,30 @@ func TestEntryAsked(t *testing.T) {
 	}
 }
 
+func TestEndOfNight(t *testing.T) {
+	at := func(day, hour, minute int) time.Time { return time.Date(2027, 1, day, hour, minute, 0, 0, time.UTC) }
+	for _, c := range []struct {
+		now        time.Time
+		guest, all time.Time
+	}{
+		{at(1, 20, 43), at(2, 4, 0), at(2, 4, 0)},
+		{at(1, 18, 0), at(2, 4, 0), at(2, 4, 0)}, // More than the usual 8 hours.
+		{at(1, 12, 0), at(2, 4, 0), at(2, 4, 0)},
+		{at(1, 9, 0), at(2, 4, 0), at(2, 1, 0)},
+		{at(2, 0, 30), at(2, 4, 0), at(2, 4, 0)},
+		{at(2, 1, 43), at(2, 4, 0), at(2, 4, 0)}, // Still the same night.
+		{at(2, 3, 59), at(2, 4, 0), at(2, 4, 0)},
+		{at(2, 4, 0), at(3, 4, 0), at(2, 20, 0)},
+	} {
+		if got := endOfNight(c.now, mostGuest); !got.Equal(c.guest) {
+			t.Errorf("a guest at %v = %v", c.now, got)
+		}
+		if got := endOfNight(c.now, mostNight); !got.Equal(c.all) {
+			t.Errorf("everyone at %v = %v", c.now, got)
+		}
+	}
+}
+
 func TestFrontDoor(t *testing.T) {
 	p, ctx := planPanel(nil), context.Background()
 	v := p.room
@@ -146,7 +170,7 @@ func TestFrontDoor(t *testing.T) {
 	shut()
 	is("who is on the guest list?", "On the guest list until")
 	is("let everyone in for 9 hours", "up to 8 hours")
-	is("let Pat in tonight", "2 AM")
+	is("let Pat in tonight", "4 AM")
 	is("take Pat off the guest list", "Pat is off")
 	if v.entry().Party != nil {
 		t.Error("9 hours")

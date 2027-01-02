@@ -449,9 +449,9 @@ home's pretend one, with the [visitor site](../door/visitor/README.md)'s rules. 
 | You say | Venus |
 | --- | --- |
 | “Unlock the front door”, “let them in” | Unlocks it once, for a few seconds |
-| “Let everyone in for 4 hours”, “turn on party mode”, “keep party mode on for 2 more hours” | Lets in everyone who checks in. 4 hours unless you say, 8 at most |
+| “Let everyone in for 4 hours”, “turn on party mode”, “keep party mode on for 2 more hours” | Lets in everyone who checks in. 4 hours unless you say, 8 at most. “Tonight” is until 4 AM, 16 hours at most |
 | “Stop letting everyone in”, “is party mode on?” | Ends it, or says until when it is on |
-| “Let Alex and Sam in tonight”, “add Alex to the guest list” | Lets in whoever checks in with that name. 4 hours unless you say, 24 at most, and “tonight” is until 2 AM. If they are already waiting, it unlocks the door |
+| “Let Alex and Sam in tonight”, “add Alex to the guest list” | Lets in whoever checks in with that name. 4 hours unless you say, 24 at most, and “tonight” is until 4 AM. If they are already waiting, it unlocks the door |
 | “Take Alex off the guest list”, “clear the guest list”, “who's on the guest list?” | Does that |
 | “Never mind”, right after | Takes back party mode or a change to the guest list |
 

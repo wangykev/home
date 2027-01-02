@@ -22,6 +22,7 @@ import (
 const (
 	usualEntry = 4 * time.Hour // The visitor site's own default.
 	mostParty  = 8 * time.Hour
+	mostNight  = 16 * time.Hour // For everyone "tonight", so from noon it lasts all night.
 	mostGuest  = 24 * time.Hour
 	mostGuests = 30
 	lastGuest  = 40 // Characters in a name.
@@ -186,11 +187,14 @@ func (a *entryOrder) cutTonight(w words) words {
 	}
 }
 
-// endOfNight is 2 AM, as guests come late.
-func endOfNight(now time.Time) time.Time {
-	at := time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
-	if now.Hour() >= 1 {
+// endOfNight is the next 4 AM, as parties go late, but at most limit from now.
+func endOfNight(now time.Time, limit time.Duration) time.Time {
+	at := time.Date(now.Year(), now.Month(), now.Day(), 4, 0, 0, 0, now.Location())
+	if !at.After(now) {
 		at = at.AddDate(0, 0, 1)
+	}
+	if most := now.Add(limit); at.After(most) {
+		return most
 	}
 	return at
 }
@@ -332,9 +336,10 @@ func (p *panel) enter(ctx context.Context, x *exchange) (said string, ok bool, e
 		}
 	}
 	if a.night && wanted == 0 {
-		if end = endOfNight(now); end.Sub(now) > limit {
-			end = now.Add(limit)
+		if a.do == "party" {
+			limit = mostNight
 		}
+		end = endOfNight(now, limit)
 		wanted = end.Sub(now)
 	}
 	timed := wanted > 0
