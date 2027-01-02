@@ -29,11 +29,11 @@ func (p *panel) aboutHearing() string {
 	case p.room == nil:
 		return "I can't check the microphone's settings from here. My web page shows when I'm listening."
 	case p.hears != nil && !p.hears.local:
-		return "While the microphone is on in my web page, yes, to everything. From when somebody starts talking until I have answered, the sound goes to " + p.hears.name + " to be turned into words. Press Stop listening to turn it off."
+		return "Only after you press Space or Hey Venus on my web page. Then the sound of your request goes to " + p.hears.name + " to be turned into words, until I have answered. My web page shows when I'm listening."
 	case p.earsLocal:
-		return "While the microphone is on in my web page, yes, to everything. Sound is turned into words on this computer, and those words can go to Google to be answered. Press Stop listening to turn it off."
+		return "Only after you press Space or Hey Venus on my web page. Your request is turned into words on this computer, and those words can go to Google to be answered. My web page shows when I'm listening."
 	}
-	return "While the microphone is on in my web page, yes, to everything, and the recordings go to Google to be turned into words. Press Stop listening to turn it off."
+	return "Only after you press Space or Hey Venus on my web page. Then the recording of your request goes to Google to be turned into words. My web page shows when I'm listening."
 }
 
 // homeWords are about this home and the people in it.

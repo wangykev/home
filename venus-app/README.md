@@ -51,14 +51,15 @@ cd core
 go run . --virtual
 ```
 
-Open <http://127.0.0.1:18100/> in Chrome or Edge and press **Start talking**.
-Every sentence is a request until you press **Stop listening**, without
-“Hey Venus”. You can stop to think in the middle of one.
+Open <http://127.0.0.1:18100/> in Chrome or Edge and press **Space** or the
+**Hey Venus** button, which stand for the wake word. When the ring turns blue, talk within 5
+seconds. You can stop to think in the middle, or add something within about 3 seconds of your
+last word. Press Space again for the next request.
 Venus doesn't listen while it talks. Press Esc to skip an answer.
 
 To run it on the Pi, with the ReSpeaker instead of the browser's microphone and speaker, follow
 [the virtual home on the Pi](docs/hardware-tests.md#the-virtual-home-on-the-pi). There each request
-starts with a button or “Hey Venus”. This hasn't been tried on a Pi yet.
+starts the same way, or with the real “Hey Venus”. This hasn't been tried on a Pi yet.
 
 - [Which words use the board](#split-flap-board) is the same as at home.
 - Lights that can change color take white, red, orange, yellow, green, blue,
@@ -127,6 +128,8 @@ starts with a button or “Hey Venus”. This hasn't been tried on a Pi yet.
   After that it doesn't listen until it has finished talking. What is heard over its voice has
   to be about as loud as your request, not its own words, and either a clear command or sound
   added, like “and…”. If in doubt, it is ignored. The Pi does the same after “Hey Venus”.
+- Core tells the time and date here itself, so “What time is it?” and “What's the date?” are
+  answered at once. Gemini does other places, such as “What time is it in Tokyo?”.
 - When an answer needs the web or the news, it says so first, such as “Let me look that up”,
   because that takes a few seconds.
 - One sentence can hold several requests, such as “volume down, and remind me to call the

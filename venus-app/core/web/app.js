@@ -282,7 +282,7 @@ setInterval(() => {
   if (!status || app?.lock) return;
   renderTimers();
   const reminds = announcePlans();
-  if (reminds || status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000)) { if (beat++ % 4 === 0 && !onPi()) chime(); } else beat = 0;
+  if (reminds || status.timers?.some(t => t.done && Date.now() + skew - new Date(t.end) < 120000)) { if (beat++ % 4 === 0 && !onPi() && !['listening', 'capturing'].includes(mic.state)) chime(); } else beat = 0;
 }, 1000);
 
 function apply(next) {
@@ -327,7 +327,8 @@ function renderStatus() {
   ring.style.setProperty('--dim', (values['ring.breath_min_percent'] || 60) / 100);
   ring.classList.toggle('breathing', lit && (state === 'thinking' || state === 'speaking'));
   const [title, note] = !app.virtual ? STATES[state] || [state, '']
-    : state === 'offline' ? ['Microphone off', 'Press Start talking, or type.']
+    : state === 'offline' ? ['Microphone off', trial ? 'Press Start talking.' : 'Press Space and talk, or type.']
+      : state === 'idle' ? ['Ready', mic.on ? 'Press Space, then talk.' : 'Press Space, or say “Hey Venus”.']
       : state === 'follow_up' ? ['Listening', 'Just talk. You don’t need “Hey Venus”.'] : state === 'capturing' && mic.words ? ['Hearing you', mic.words] : STATES[state] || [state, ''];
   const text = preview ? 'Previewing a color' : title;
   if ($('state').textContent !== text) $('state').textContent = text;

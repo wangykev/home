@@ -529,6 +529,10 @@ func (p *panel) carryOut(ctx context.Context, x *exchange) error {
 		x.Answer, x.To = p.aboutHearing(), "speak"
 		return nil
 	}
+	if said := tellTime(x.Question, time.Now()); said != "" {
+		x.Answer, x.To = said, "speak"
+		return nil
+	}
 	if said, ok, err := p.music(ctx, x); ok {
 		x.Answer, x.To = said, "speak"
 		return err

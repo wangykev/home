@@ -121,11 +121,11 @@ function browserSpeech(text, gen) {
 
 /* ---------- microphone ---------- */
 
-const mic = { on: false, opening: false, state: 'idle', note: '', stream: null, ctx: null };
+const mic = { on: false, opening: false, state: 'idle', note: '', stream: null, ctx: null, awake: 0 };
 const turnBuffer = { floor: .004, levels: [] };
 
 // soon gives up on something that should take a moment.
-const soon = p => Promise.race([p, later(8000).then(() => { throw new Error('The microphone didn’t start. Press Start talking again, or reload the page.'); })]);
+const soon = p => Promise.race([p, later(8000).then(() => { throw new Error('The microphone didn’t start. Try again, or reload the page.'); })]);
 
 async function openMic() {
   mic.opening = true; mic.note = '';
@@ -154,10 +154,46 @@ async function openMic() {
 function closeMic(note = '') {
   mic.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); });
   mic.ctx?.close();
-  Object.assign(mic, { on: false, state: 'idle', note, stream: null, ctx: null });
+  Object.assign(mic, { on: false, state: 'idle', note, stream: null, ctx: null, awake: 0 });
   if (live) endLive();
   resetTurn();
   renderMic(); renderStatus();
+}
+
+/* Each request starts with Space or the button, which stand for "Hey Venus", as
+   on the Pi. Until then the microphone only measures how loud the room is. */
+
+const WAKE = 5000; // How long they have to start talking, in ms. The Pi waits as long.
+const awake = () => !!trial || Date.now() < mic.awake;
+const resting = () => trial ? 'follow_up' : awake() ? 'listening' : 'idle';
+const busy = () => speaking() ? 'speaking' : asking ? 'thinking' : resting();
+
+// wake does nothing during a request or an answer, like the Pi.
+async function wake() {
+  if (onPi()) { wakePi(); return; }
+  if (mic.opening || $('mic').disabled) return;
+  if (!mic.on) await openMic();
+  if (!mic.on || asking || speaking() || turnBuffer.frames || live && !live.first) return;
+  carry.first = ''; // The last request is over.
+  if (live) endLive(); else resetTurn();
+  turnBuffer.tail = false;
+  mic.note = mic.words = '';
+  mic.awake = Date.now() + WAKE;
+  setMic('listening');
+  renderMic();
+}
+
+// Space is for typing in a text box. On a button it presses the button, unless
+// that was only clicked with the mouse earlier.
+let tabbed = false;
+function wakeKey(e) {
+  if (e.key === 'Tab') tabbed = true;
+  if (e.key !== ' ' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !app?.virtual || app.lock || trial) return;
+  const at = e.target;
+  if (at.closest('textarea, select, [contenteditable], input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])')) return;
+  if (tabbed && at.closest('button, a, input, summary, [tabindex]')) return;
+  e.preventDefault(); // Or the page scrolls.
+  if (!e.repeat) wake();
 }
 
 /* Somebody may carry on: "add milk… and eggs". Venus answers as soon as it can,
@@ -231,8 +267,8 @@ async function addMore(text, last, peak, whole = '') {
   try {
     const got = await call('POST', '/api/more', { first, second: text, whole, over });
     if (carry.first !== first) return;
-    if (got.what === 'no') { // Once Venus has finished, anything is a new request.
-      if (!asking && !over && !speaking()) {
+    if (got.what === 'no') { // In the test, anything is a new request once Venus has finished.
+      if (trial && !asking && !over && !speaking()) {
         Object.assign(carry, { last, until: listenUntil(last), peak });
         ask(text, true);
       }
@@ -315,6 +351,7 @@ function hearLive(d) {
   if (d.text) {
     live.first = d.text;
     if (trial) { trialEnded({ score: d.sound, wait: 0, ends: 0, by: d.by, text: d.text, frames: live.frames }, d.ago); return; }
+    mic.awake = 0;
     Object.assign(carry, { last, until: listenUntil(last, d.sound), peak: live.peak });
     ask(d.text, true, '', d.crowd);
   } else if (d.whole) {
@@ -338,8 +375,8 @@ function setMic(state) {
   renderMic(); renderStatus();
 }
 
-// hearFrame finds where a sentence starts and ends. Nothing leaves the browser
-// until a pause, and Venus doesn't listen while thinking or talking.
+// hearFrame finds where a sentence starts and ends. Nothing leaves the browser until
+// they start talking after waking Venus, which doesn't listen while it thinks or talks.
 const PAUSE = 200, LONGEST = 19000;
 
 // background is how loud the room is, such as what's left of the music in the
@@ -351,7 +388,9 @@ function background() {
   if (m?.on && t.volume && m.volume && t.volume !== m.volume) t.levels = t.levels.map(l => l * (m.volume / t.volume) ** 2);
   if (m?.on) t.volume = m.volume;
   const past = t.levels.slice(0, -10);
-  return past.length < 20 ? (m?.on ? .035 : 0) : Math.min(past.sort((a, b) => a - b)[Math.floor(past.length * .9)], .05);
+  // Talk just before they wake Venus isn't the room's noise, so then its quieter moments count.
+  const part = !trial && awake() ? .3 : .9;
+  return past.length < 20 ? (m?.on ? .035 : 0) : Math.min(past.sort((a, b) => a - b)[Math.floor(past.length * part)], .05);
 }
 
 function hearFrame(frame) {
@@ -371,7 +410,7 @@ function hearNext({ pcm, level, none }) {
     if (live) endLive();
     if (t.frames || t.before.length) resetTurn();
     t.tail = Date.now() - overVoice.loud < 1000;
-    setMic(speaking() ? 'speaking' : asking ? 'thinking' : 'follow_up');
+    setMic(busy());
     return;
   }
   if (t.tail) { // The rest of what somebody said while Venus talked isn't a request.
@@ -379,12 +418,12 @@ function hearNext({ pcm, level, none }) {
     return;
   }
   if (live) {
-    setMic(live.going || !more ? 'capturing' : speaking() ? 'speaking' : 'thinking');
+    setMic(live.going || !more ? 'capturing' : busy());
     feedLive(pcm, level);
     return;
   }
   if (none && !t.frames) { // Says nothing about how loud the room is.
-    setMic('speaking');
+    setMic(busy());
     t.before.push(pcm);
     if (t.before.length > 14) t.before.shift();
     t.recent = [];
@@ -392,11 +431,12 @@ function hearNext({ pcm, level, none }) {
   }
   t.floor = Math.min(level < t.floor ? level : t.floor * 1.01 + 1e-6, .03);
   if (!t.frames) {
-    setMic(!more ? 'follow_up' : speaking() ? 'speaking' : 'thinking');
+    setMic(busy());
     t.before.push(pcm);
     if (t.before.length > 14) t.before.shift();
     t.levels.push(level);
     if (t.levels.length > 72) t.levels.shift();
+    if (!more && !awake()) { t.recent = []; return; }
     const back = background();
     t.recent.push(level > Math.max(.012, t.floor * 3.5, back * 1.6));
     if (t.recent.length > 6) t.recent.shift();
@@ -494,7 +534,8 @@ function settle(full) {
   resetTurn();
   renderMic();
   if (more) { if (text) addMore(text, last, peak); return; }
-  if (!text || trial) { setMic('follow_up'); return; }
+  if (!text || trial) { setMic(resting()); return; }
+  mic.awake = 0;
   Object.assign(carry, { last, until: listenUntil(last), peak });
   ask(text, true);
 }
@@ -508,13 +549,14 @@ async function wakePi() {
 function renderMic() {
   if (!app?.virtual) return;
   const b = $('mic');
-  b.textContent = mic.opening ? 'Opening the microphone…' : mic.on ? 'Stop listening' : onPi() ? 'Hey Venus' : 'Start talking';
+  b.textContent = mic.opening ? 'Opening the microphone…' : !trial ? 'Hey Venus' : mic.on ? 'Stop listening' : 'Start talking';
   b.disabled = mic.opening || !onPi() && !app.ears && !app.hears;
-  b.classList.toggle('primary', !mic.on);
-  b.setAttribute('aria-pressed', mic.on);
+  b.classList.toggle('primary', !trial || !mic.on);
+  if (trial) b.setAttribute('aria-pressed', mic.on); else b.setAttribute('aria-keyshortcuts', 'Space');
+  $('mic-off').hidden = !mic.on || !!trial;
   $('skip').hidden = !speaking();
   loudness();
-  $('mic-note').textContent = mic.note || (onPi() ? 'The Pi listens and answers. Press the button, or say “Hey Venus” if it has the wake word. ' : '') + (!app.ears && !app.hears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
+  $('mic-note').textContent = mic.note || (onPi() ? 'The Pi listens and answers. Press Space or the button, or say “Hey Venus” if it has the wake word. ' : '') + (!app.ears && !app.hears ? 'Venus can’t hear yet. Set up Whisper or a Gemini key.'
     : (app.hears && !app.hears_local ? `From when you start talking until Venus has answered, recordings go to ${app.hears}. Questions go to Google’s Gemini as text` : app.ears_local ? `Recordings${app.mouth_local ? ' and the voice' : ''} stay on this computer. Questions go to Google’s Gemini as text` : 'While it listens, recordings go to Google’s Gemini')
       + (app.mouth && !app.mouth_local ? ', and answers to ElevenLabs.' : '.') + (app.mommy ? ' In mommy mode, answers go to Fish Audio.' : ''));
   $('mic-note').classList.toggle('error', !!mic.note);
@@ -537,7 +579,7 @@ function openTune() {
   else tune.mine = true;
 }
 
-const ducking = () => !!asking || speaking() || mic.state === 'capturing' || mic.state === 'thinking';
+const ducking = () => !!asking || speaking() || ['listening', 'capturing', 'thinking'].includes(mic.state);
 
 let ducked = false;
 function loudness() {
@@ -812,7 +854,10 @@ function startRoom() {
     if ($('entry-name').value.trim() && await changeEntry({ do: 'arrive', name: $('entry-name').value })) $('entry-name').value = '';
   });
   setInterval(renderEntry, 1000); // It locks itself, and party mode ends.
-  $('mic').addEventListener('click', () => { if (onPi()) wakePi(); else if (mic.on) { stopSpeaking(); closeMic(); } else openMic(); });
+  $('mic').addEventListener('click', () => { if (!trial) wake(); else if (mic.on) { stopSpeaking(); closeMic(); } else openMic(); });
+  $('mic-off').addEventListener('click', () => { stopSpeaking(); closeMic(); });
+  addEventListener('keydown', wakeKey);
+  addEventListener('pointerdown', () => { tabbed = false; });
   $('skip').addEventListener('click', stopSpeaking);
   addEventListener('keydown', e => { if (e.key === 'Escape' && speaking()) stopSpeaking(); });
   $('door-in').addEventListener('change', async e => {
